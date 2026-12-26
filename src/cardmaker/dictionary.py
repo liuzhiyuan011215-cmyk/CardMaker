@@ -70,6 +70,7 @@ class Entry:
     senses: list[Sense] = field(default_factory=list)
     link: str = ""
     source: str = SOURCE_NAME
+    redirect_from: str = ""
 
     @property
     def label(self) -> str:
@@ -114,7 +115,9 @@ def parse_search(xml_text: str, lang_name: str) -> list[Entry]:
         for node in item.findall("sense"):
             translations = node.findall("translation")
             # 只要请求的那种语言；接口没写语言名时就都要
-            picked = [t for t in translations if _text(t, "trans_lang") == lang_name] or translations
+            picked = [t for t in translations if _text(t, "trans_lang") == lang_name]
+            if not any(_text(t, "trans_lang") for t in translations):
+                picked = translations
             senses.append(Sense(
                 order=int(_text(node, "sense_order") or 0),
                 definition=_text(node, "definition"),
@@ -310,7 +313,9 @@ class WiktionaryClient:
                 continue
             if item.get("pos") == "soft-redirect":  # 简体字词条只指向繁体字词条（缓解 → 緩解）
                 if follow and item.get("redirects"):
-                    entries += self._entries(lang, item["redirects"][0], follow=False)
+                    for entry in self._entries(lang, item["redirects"][0], follow=False):
+                        entry.redirect_from = word
+                        entries.append(entry)
                 continue
             glossed = [s for s in item.get("senses") or [] if _is_real_sense(s)]
             if glossed:
@@ -350,7 +355,9 @@ class KoWiktionaryClient:
                     glossed.append(s)
             if not glossed:
                 if follow and item.get("redirects"):
-                    entries += self._entries(lang,item["redirects"][0],follow=False)
+                    for entry in self._entries(lang, item["redirects"][0], follow=False):
+                        entry.redirect_from = word
+                        entries.append(entry)
                 continue
             senses = []
             for n,sense in enumerate(glossed,1):
@@ -481,6 +488,26 @@ class Dictionaries:
         if self.kowiktionary and self.kowiktionary.covers(word,meaning_language):
             return self.kowiktionary
         return self.wiktionary
+
+    def for_check(self, word: str, meaning: str, language: str) -> list[Entry] | None:
+        """None 表示没有适合的译词库。英英释义无法验证中韩译词，跳过无用的联网查询。"""
+        client = self._pick(word, language)
+        if client is self.wiktionary:
+            if (self.kowiktionary and detect_language(word) == "ko" and language in ("中文", "英语")
+                    and meaning and lookup_key(meaning) == meaning
+                    and detect_language(meaning) == {"中文": "zh", "英语": "en"}[language]):
+                for entry in self.kowiktionary.lookup(meaning):
+                    if meaning not in (entry.word, entry.redirect_from):
+                        continue
+                    for s in entry.senses:
+                        terms = re.split(r"[,;，；]", s.trans_word)
+                        if any(re.sub(r"^\([^()]+\)\s*", "", t.strip()) == word for t in terms):
+                            return [Entry("", word, 0, "", [Sense(1, s.definition, meaning)], source=entry.source)]
+            if language != "英语":
+                return None
+        if client is self.krdict and language != "英语":
+            return client.lookup(word, language)
+        return self.lookup(word, language)
     
     def known(self,word:str) -> bool:
         if self.ecdict and self.ecdict.known(word):

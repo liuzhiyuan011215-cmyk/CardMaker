@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "anki-card-maker"
-version = "0.1.0"
+version = "0.3.0"
 description = "把 PDF 或读书笔记自动转换成 Anki 卡片（本科毕业设计）"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -39,7 +39,7 @@ cardmaker-gui = "cardmaker.gui.app:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-cardmaker = ["templates/builtin/*.yaml", "export/*.html", "gui/assets/*.png"]
+cardmaker = ["templates/builtin/*.yaml", "export/*.html", "gui/assets/*.png", "gui/assets/icons/*.svg", "gui/assets/icons/LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

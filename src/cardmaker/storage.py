@@ -74,7 +74,8 @@ CREATE TABLE IF NOT EXISTS cards (
 PENDING, OK, FAILED, SKIPPED = "pending", "ok", "failed", "skipped"
 RUNNING, DONE, INCOMPLETE, CANCELLED = "running", "done", "incomplete", "cancelled"
 # 词典核对时调用模型的用量：不属于哪一页，记在任务上（后来加的列，旧数据库打开时自动补上）
-CHECK_COLUMNS = ("check_prompt_tokens", "check_completion_tokens", "check_cached_tokens", "check_calls")
+CHECK_COLUMNS = ("check_prompt_tokens", "check_completion_tokens", "check_cached_tokens", "check_calls",
+                 "decision_tokens")
 
 
 @dataclass
@@ -198,10 +199,13 @@ class TaskStore:
         check = Usage(*(row[name] for name in CHECK_COLUMNS))
         usage = Usage(row["prompt_tokens"], row["completion_tokens"], row["cached_tokens"], row["calls"])
         usage.add(check)
+        options = json.loads(row["options_json"])
+        if "ocr_usage" in options:
+            usage.add(Usage(**options["ocr_usage"]))
         return TaskInfo(
             id=row["id"], created_at=row["created_at"], updated_at=row["updated_at"], input_path=row["input_path"],
             book_title=row["book_title"], template_id=row["template_id"], params=json.loads(row["params_json"]),
-            options=json.loads(row["options_json"]), pages_selected=row["pages_selected"], status=row["status"],
+            options=options, pages_selected=row["pages_selected"], status=row["status"],
             elapsed=row["elapsed"], error=row["error"], chunks_total=row["chunks_total"], chunks_ok=row["chunks_ok"],
             chunks_failed=row["chunks_failed"], chunks_pending=row["chunks_pending"], cards=row["cards"],
             usage=usage, check_usage=check)
@@ -225,7 +229,8 @@ class TaskStore:
         """记下词典核对用掉的 token（续传时再核对一次，就再累加，和耗时一样）。"""
         with self._connect() as db:
             db.execute(f"UPDATE tasks SET {', '.join(f'{name} = {name} + ?' for name in CHECK_COLUMNS)} WHERE id = ?",
-                       (usage.prompt_tokens, usage.completion_tokens, usage.cached_tokens, usage.calls, task_id))
+                       (usage.prompt_tokens, usage.completion_tokens, usage.cached_tokens, usage.calls,
+                        usage.decision_tokens, task_id))
 
     # ------------------------------------------------------------------ 分块
     def load_chunks(self, task_id: int) -> list[ChunkRecord]:
@@ -252,9 +257,13 @@ class TaskStore:
             db.execute("UPDATE tasks SET updated_at = ? WHERE id = ?", (now(), task_id))
 
     # ------------------------------------------------------------------ 卡片
-    def save_cards(self, task_id: int, cards: list[Card]) -> None:
+    def save_cards(self, task_id: int, cards: list[Card], *, generated_keys: list[str] | None = None) -> None:
         """保存卡片的当前状态（包括用户的修改、勾选、导入 Anki 的结果），整体替换。"""
         with self._connect() as db:
+            if generated_keys is not None:
+                # 和本次生成的卡一起提交。后续手动删卡不改这份快照。
+                db.execute("UPDATE tasks SET options_json = json_set(options_json, '$.generated_keys', json(?)) "
+                           "WHERE id = ?", (json.dumps(generated_keys, ensure_ascii=False), task_id))
             db.execute("DELETE FROM cards WHERE task_id = ?", (task_id,))  # 只删本程序自己的记录
             db.executemany(
                 "INSERT INTO cards (task_id, seq, page_label, chapter, grounding, selected, anki_status,"

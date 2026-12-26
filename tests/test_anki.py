@@ -149,6 +149,18 @@ def _templates(note_type):
     return {t["Name"]: {"Front": t["Front"], "Back": t["Back"]} for t in note_type.anki_templates()}
 
 
+def test_unconfirmed_cards_stop_both_exports_before_any_write(tmp_path):
+    cards = make_cards("배", "사과")
+    cards[1].selected = False
+    target = tmp_path / "review.apkg"
+    fake = FakeAnki()
+    with pytest.raises(ValueError, match="核对"):
+        import_to_anki(AnkiConnect(transport=fake), cards, "vocab", [], "书", ImportOptions(deck="d"))
+    with pytest.raises(ValueError, match="核对"):
+        export_apkg(cards, "vocab", [], "书", ImportOptions(deck="d"), target)
+    assert not fake.calls and not target.exists()
+
+
 def test_old_card_templates_with_emoji_labels_are_upgraded():
     """旧版程序建的笔记类型（标签前有 📖 💡）：导入时换成新模板，卡片和程序里的预览一致。"""
     old = {name: {side: text.replace("原文", "📖 原文") for side, text in sides.items()}

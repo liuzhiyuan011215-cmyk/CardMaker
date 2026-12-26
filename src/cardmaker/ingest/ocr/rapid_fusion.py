@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 import unicodedata
 
 import numpy as np
@@ -36,6 +37,14 @@ OTHER_MAX_SCORE = 0.60  # 同时其他语言模型的置信度要低于这个值
 MIN_SEGMENT_SCORE = 0.30  # 低于这个置信度的段当作噪点丢弃
 
 
+def rapid_params() -> dict:
+    params = {"Global.log_level": "warning"}
+    if getattr(sys, "frozen", False):
+        from ...config import app_home
+        params["Global.model_root_dir"] = str(app_home() / "ocr_models")
+    return params
+
+
 class RapidFusionOCR:
     name = "rapidocr-fusion"
 
@@ -45,7 +54,7 @@ class RapidFusionOCR:
         unknown = [lang for lang in langs if lang not in _LANG_MODELS]
         if unknown:
             raise ValueError(f"不支持的 OCR 语言：{unknown}，可选 {list(_LANG_MODELS)}")
-        quiet = {"Global.log_level": "warning"}
+        quiet = rapid_params()
         self._detector = RapidOCR(params=quiet)
         self._recognizers = {}
         for lang in langs:

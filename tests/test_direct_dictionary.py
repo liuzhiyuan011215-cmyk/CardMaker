@@ -1,4 +1,4 @@
-"""新词典方案：ECDICT（英→中）、韩语版维基词典（英→韩、中→韩）。不联网；字面对不上时才请模型选义项（这里用假模型）。"""
+"""本地词典只认可实际收录的释义，无需额外请求。"""
 import json
 import sqlite3
 
@@ -25,6 +25,9 @@ def dictionary(tmp_path):
     db.executemany("INSERT INTO ecdict VALUES (?, ?, ?)", [
         ("abatement", "abatement", "n. 减少, 减轻, 缓和\\n[化] 废料; 失效"),
         ("abhor", "abhor", "vt. 憎恶, 痛恨"),
+        ("bank", "bank", "n. 银行, 堤, 岸"),
+        ("light", "light", "n. 光, 光亮, 灯, 日光, 发光体, 光源, 杰出人物, 火花, 眼光\\n"
+                           "a. 轻的, 少量的, 轻微的, 轻快的, 轻浮的, 明亮的, 淡色的, 容易的\\nvt. 点燃, 照亮"),
         ("adaptive", "adaptive", "a. 适应的, 能适应的")])
     db.commit()
     ko = sqlite3.connect(tmp_path / "kowiktionary.sqlite")
@@ -44,34 +47,64 @@ def card(template, word, meaning):
     return Card(template.render_card_fields(data, {"source": "测试"}), data, "1", context={"source": "测试"})
 
 
-def run(dictionary, language, *pairs, choices=None):
-    """choices：字面对不上的卡依次让模型选的义项编号（0 = 都不符合）；不给就是一次都不该调用模型。"""
+def run(dictionary, language, *pairs):
     template = load_template("vocab_book")
     cards = [card(template, word, meaning) for word, meaning in pairs]
-    reply = json.dumps({"choices": [{"id": i, "sense": n} for i, n in enumerate(choices or [])]})
-    llm = FakeLLM([reply] if choices else [])
+    llm = FakeLLM([])
     check_meanings(cards, template, dictionary, llm, language)
-    assert len(llm.calls) == (1 if choices else 0)
+    assert not llm.calls
     return cards
 
 
+def test_river_bank_example_cannot_overwrite_a_valid_translation(dictionary):
+    template = load_template("vocab_book")
+    river = card(template, "bank", "银行")
+    river.data["book_example"] = "We sat on the river bank."
+    llm = FakeLLM([json.dumps({"choices": [{"id": 0, "sense": 3}]})])
+    assert check_meanings([river], template, dictionary, llm) == {"verified": 1}
+    assert river.selected and river.data["meaning"] == "银行" and not llm.calls
+
+
+def test_long_dictionary_line_does_not_hide_the_verb(dictionary):
+    template = load_template("vocab_book")
+    candle = card(template, "light", "点燃")
+    candle.data["book_example"] = "Please light a candle."
+    llm = FakeLLM([])
+    check_meanings([candle], template, dictionary, llm)
+    assert candle.selected and not llm.calls
+
+
 def test_english_word_chinese_meaning_uses_ecdict(dictionary):
-    ok, replaced, typo = run(dictionary, "中文", ("abatement", "减少，减轻(the act or process of abating)"),
-                             ("abhor", "喜欢"), ("abatemcnt", "减少"), choices=[0])  # 模型：「喜欢」不是任何义项
+    ok, replaced, typo = run(dictionary, "中文", ("abatement", "减少，减轻"),
+                             ("abhor", "喜欢"), ("abatemcnt", "减少"))
     assert ok.selected and ok.context["dict_check"]["status"] == "verified" and "减轻" in ok.data["meaning"]
-    assert replaced.selected and replaced.data["meaning"] == "憎恶, 痛恨"  # 意思不对：换成第一个义项，原释义留着
-    assert replaced.context["dict_check"]["status"] == "corrected" and replaced.context["dict_check"]["original"] == "喜欢"
+    assert not replaced.selected and replaced.data["meaning"] == "喜欢"
+    assert replaced.context["dict_check"]["status"] == "unmatched"
     assert not typo.selected and typo.context["dict_check"]["status"] == "not_found"  # OCR 认错的词查不到
 
 
 def test_english_word_korean_meaning_uses_korean_wiktionary_then_panlex(dictionary):
-    found, fallback, missing = run(dictionary, "韩语", ("abatement", "减少，减轻"), ("adaptive", "适应的"), ("abhor", "憎恶"),
-                                   choices=[1, 1])  # 意思对，但释义是中文
+    found, fallback, missing = run(dictionary, "韩语", ("abatement", "减少，减轻"), ("adaptive", "适应的"), ("abhor", "憎恶"))  # 意思对，但释义是中文
     assert found.selected and found.data["meaning"] == "감소, 경감"  # 书上是中文，换成韩语词典的第一个义项
     assert fallback.selected and fallback.data["meaning"] == "적응하는"  # 韩语维基没收：PanLex 兜底，来源最多的译词
     assert fallback.context["dict_check"]["source"] == "PanLex"
     assert not missing.selected and missing.data["meaning"] == "憎恶"  # 两本都没收，单词没错：待确认
     assert missing.context["dict_check"]["status"] == "unchecked"
+
+
+def test_korean_gloss_can_be_confirmed_locally_without_sending_the_word(dictionary):
+    class Network:
+        def covers(self, *args):
+            return True
+
+        def lookup(self, *args):
+            raise AssertionError("no online call needed for a local match")
+
+    dictionary.wiktionary = Network()
+    (ok,) = run(dictionary, "中文", ("공부하다", "学习"))
+    assert ok.selected and ok.context["dict_check"]["status"] == "verified"
+    (bad,) = run(dictionary, "中文", ("공부하다", "学习，苹果"))
+    assert not bad.selected
 
 
 def test_chinese_word_korean_meaning_follows_traditional_form(dictionary):
@@ -80,10 +113,9 @@ def test_chinese_word_korean_meaning_follows_traditional_form(dictionary):
 
 
 def test_chinese_word_with_ocr_spaces_falls_back_to_panlex(dictionary):
-    (word,) = run(dictionary, "韩语", ("减 少", "감소하다"), choices=[1])  # OCR 在汉字之间插了空格；韩语维基没收「减少」
+    (word,) = run(dictionary, "韩语", ("减 少", "감소하다"))  # OCR 在汉字之间插了空格；韩语维基没收「减少」
     assert word.context["dict_check"]["source"] == "PanLex"
-    # 模型认定「감소하다」就是「줄이다」这个意思：说法不同也算对，保留原来的写法
-    assert word.selected and word.context["dict_check"]["status"] == "verified" and word.data["meaning"] == "감소하다"
+    assert not word.selected and word.context["dict_check"]["status"] == "unmatched" and word.data["meaning"] == "감소하다"
 
 
 def test_english_meanings_are_compared_as_whole_words():

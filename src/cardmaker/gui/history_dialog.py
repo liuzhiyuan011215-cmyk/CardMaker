@@ -17,7 +17,11 @@ COLUMNS = ["时间", "书名", "用途", "进度", "卡片", "Token", "费用（
 
 def cost_cell(task: TaskInfo) -> str:
     cost = cost_of(task.usage, task.options)
-    return "本地免费" if task.options.get("local_model") else "—" if cost is None else money(cost)
+    if task.options.get("local_model"):
+        return "本地免费"
+    if cost is None:
+        return "—"
+    return money(cost) + (" + Decision" if task.usage.decision_tokens else "")
 
 
 class HistoryDialog(QDialog):

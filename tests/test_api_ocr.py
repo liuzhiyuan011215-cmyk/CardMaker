@@ -15,6 +15,23 @@ class FakeVisionLLM:
         return self.reply, Usage(calls=1)
 
 
+def test_grayscale_page_upload_is_smaller_and_pixel_exact():
+    import base64
+    import io
+    from PIL import Image
+
+    gray = np.random.default_rng(42).integers(0, 256, (256, 256), dtype=np.uint8)
+    image = np.repeat(gray[:, :, None], 3, axis=2)
+    original = io.BytesIO()
+    Image.fromarray(image).save(original, format="PNG")
+    llm = FakeVisionLLM('{"text": "Test"}')
+    ApiOCR(llm).recognize(image)
+    url = llm.calls[0][0]["content"][1]["image_url"]["url"]
+    raw = base64.b64decode(url.split(",")[1])
+    assert len(raw) < len(original.getvalue())
+    assert np.array_equal(image, np.asarray(Image.open(io.BytesIO(raw)).convert("RGB")))
+
+
 def test_api_ocr_sends_png_and_splits_lines():
     llm = FakeVisionLLM('{"text": "1. allocate\\n\\n2. negotiate"}')
     ocr = ApiOCR(llm)

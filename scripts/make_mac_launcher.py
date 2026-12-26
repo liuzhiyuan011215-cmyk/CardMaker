@@ -24,8 +24,8 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleName</key><string>CardMaker</string>
   <key>CFBundleDisplayName</key><string>CardMaker</string>
   <key>CFBundleIdentifier</key><string>edu.graduation.cardmaker.dev</string>
-  <key>CFBundleVersion</key><string>0.1.0</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>0.3.0</string>
+  <key>CFBundleShortVersionString</key><string>0.3.0</string>
   <key>CFBundleExecutable</key><string>CardMaker</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -36,7 +36,8 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 
 LAUNCHER = """#!/bin/bash
 # 开发用启动器：用项目里的 Python 环境启动 CardMaker 界面
-exec "{python}" -m cardmaker.gui
+cd "$(dirname "$0")/../../.." || exit 1
+exec .venv/bin/python -I -m cardmaker.gui
 """
 
 
@@ -90,7 +91,7 @@ def main() -> None:
     (APP / "Contents" / "Resources").mkdir(parents=True)
     (APP / "Contents" / "Info.plist").write_text(INFO_PLIST, encoding="utf-8")
     launcher = APP / "Contents" / "MacOS" / "CardMaker"
-    launcher.write_text(LAUNCHER.format(python=ROOT / ".venv" / "bin" / "python"), encoding="utf-8")
+    launcher.write_text(LAUNCHER, encoding="utf-8")
     launcher.chmod(0o755)
     build_icns(ICON_PNG, APP / "Contents" / "Resources" / "AppIcon.icns")
     print(f"已生成 {APP}")

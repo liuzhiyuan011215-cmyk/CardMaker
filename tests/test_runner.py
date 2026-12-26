@@ -41,13 +41,13 @@ def test_invalid_output_is_retried_with_feedback(make_pdf, template):
     llm = FakeLLM(["这不是 JSON", reply(item("확산되다", S1), item("지어내다", "원문에 없는 지어낸 문장입니다."))])
     result = run_generation(pdf, template, {"level": "TOPIK 4级"}, llm, SHORT_PAGES)
 
-    assert len(llm.calls) == 3  # 坏输出 + 重试 + 配例句
+    assert len(llm.calls) == 2  # 坏输出 + 重试
     retry_messages = llm.calls[1]
     assert retry_messages[-2]["role"] == "assistant" and "不符合要求" in retry_messages[-1]["content"]
     assert [c.fields["Front"] for c in result.cards] == ["확산되다"]
     assert result.dropped["原文中找不到"] == 1  # 编造的原句被丢弃
     assert result.chunks[0].status == "ok" and result.chunks[0].attempts == 2
-    assert result.usage.calls == 3 and result.usage.prompt_tokens == 300
+    assert result.usage.calls == 2 and result.usage.prompt_tokens == 200
 
 
 def test_failed_chunk_does_not_stop_the_task(make_pdf, template):
@@ -82,7 +82,7 @@ def test_max_cards_stops_early(make_pdf, template):
     result = run_generation(pdf, template, {}, llm, GenerateOptions(max_cards=1, min_chars=5))
     assert len(result.cards) == 1
     assert result.stopped_early
-    assert len(llm.calls) == 2  # 第 1 页 + 配例句；后面的页不再调用模型，省 token
+    assert len(llm.calls) == 1  # 第 1 页；后面的页不再调用模型，省 token
     assert [c.status for c in result.chunks] == ["ok", "skipped", "skipped"]
     assert "提前结束" in result.summary_text()
 
@@ -100,16 +100,33 @@ def test_cost_and_average_per_card_in_summary(make_pdf, template):
     llm = FakeLLM([reply(item("확산되다", S1), item("방치되다", S2))])  # 一次调用：输入 100、输出 50 token
     billing = {"model": "qwen-test", "price_input_per_m": 0.5, "price_output_per_m": 2}
     result = run_generation(pdf, template, {}, llm, GenerateOptions(min_chars=5, **billing))
-    assert result.cost == pytest.approx(2 * (100 * 0.5 + 50 * 2) / 1e6)  # 提取一次 + 配例句一次
+    assert result.cost == pytest.approx((100 * 0.5 + 50 * 2) / 1e6)
     text = result.summary_text()
-    assert "费用：约 0.0003 元（qwen-test；单价 输入 0.5 / 输出 2 元每百万 token）" in text
-    assert "平均每张卡：150 token" in text and "约 0.00015 元" in text
+    assert "费用：约 0.00015 元（qwen-test；单价 输入 0.5 / 输出 2 元每百万 token）" in text
+    assert "平均每张卡：75 token" in text and "约 0.000075 元" in text
 
     local = run_generation(pdf, template, {}, FakeLLM([reply(item("확산되다", S1))]),
                            GenerateOptions(min_chars=5, model="qwen3.5:2b", local_model=True, price_input_per_m=0.5))
     assert local.cost == 0 and "费用：0 元（本地模型 qwen3.5:2b）" in local.summary_text()
     unpriced = run_generation(pdf, template, {}, FakeLLM([reply(item("확산되다", S1))]), SHORT_PAGES)
     assert unpriced.cost is None and "费用" not in unpriced.summary_text()  # 没填单价：只显示 token
+
+
+def test_api_ocr_is_included_once_in_cost_and_history(make_pdf, template):
+    from cardmaker.storage import TaskStore
+
+    pdf = make_pdf([S1, S2])
+    llm = FakeLLM([json.dumps({"text": S1}), json.dumps({"text": S2}), reply(), "invalid"])
+    store = TaskStore()
+    options = GenerateOptions(min_chars=5, ocr_mode="always", use_api_ocr=True, max_attempts=1,
+                              price_input_per_m=1, price_output_per_m=2)
+    first = run_generation(pdf, template, {}, llm, options, store=store)
+    assert first.usage.total_tokens == 600 and first.cost == pytest.approx(0.0008)
+    assert "OCR" in first.summary_text() and first.check_usage.calls == 0
+    runner.resume_task(store, first.task_id, FakeLLM([reply()]))
+    loaded, _ = runner.load_result(store, first.task_id)
+    assert loaded.usage.calls == 5 and loaded.usage.total_tokens == store.get_task(first.task_id).total_tokens == 750
+    assert loaded.cost == pytest.approx(0.001)
 
 
 def test_money_cost_and_billing():

@@ -58,14 +58,15 @@ def run(cards, template, llm, monkeypatch, recs=None, dictionary=None, usage=Non
                          dictionary or FakeDictionary(), "韩语", usage=usage)
 
 
-def test_corrected_word_must_pass_the_dictionary_before_it_is_selected(template, monkeypatch):
+def test_model_changed_word_requires_confirmation_even_if_in_dictionary(template, monkeypatch):
     card = typo_card(template)
     llm = FakeLLM([read("postpone", "The event was postponed.")])
     usage = Usage()
-    assert run([card], template, llm, monkeypatch, usage=usage) == 1
-    assert card.selected and card.data["word"] == "postpone" and card.data["book_example"] == "The event was postponed."
+    assert run([card], template, llm, monkeypatch, usage=usage) == 0
+    assert not card.selected and card.data["word"] == "postpone" and card.data["book_example"] == "The event was postponed."
     assert card.fields["Front"] == "postpone" and "postpane→postpone" in card.context["dict_check"]["note"]
-    assert not pending_cards([card]) and usage.calls == 1
+    assert pending_cards([card]) and usage.calls == 1
+    assert run([card], template, llm, monkeypatch) == 0 and len(llm.calls) == 1
     parts = llm.calls[0][1]["content"]
     assert parts[1]["image_url"]["url"].startswith("data:image/png;base64,")  # 扫描页带上图片
 
@@ -96,14 +97,14 @@ def test_phrases_are_not_sent_to_the_model(template, monkeypatch):
 def test_falls_back_to_text_when_the_model_cannot_read_images(template, monkeypatch):
     card = typo_card(template)
     llm = FakeLLM([RuntimeError("image not supported"), read("postpone")])
-    assert run([card], template, llm, monkeypatch) == 1
+    assert run([card], template, llm, monkeypatch) == 0 and not card.selected
     assert isinstance(llm.calls[1][1]["content"], str)
 
 
 def test_text_pages_do_not_send_images(template, monkeypatch):
     card = typo_card(template)
     llm = FakeLLM([read("postpone")])
-    assert run([card], template, llm, monkeypatch, recs=records(METHOD_TEXT)) == 1
+    assert run([card], template, llm, monkeypatch, recs=records(METHOD_TEXT)) == 0 and not card.selected
     assert isinstance(llm.calls[0][1]["content"], str)
 
 

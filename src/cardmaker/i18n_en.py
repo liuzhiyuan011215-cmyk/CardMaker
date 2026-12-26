@@ -46,11 +46,11 @@ EN: dict[str, str] = {
 
     # ------------------------------------------------------------------ 模板（用途）名称和说明
     "单词 · 阅读材料": "Vocabulary · Reading",
-    "从文章、小说等阅读材料中，按学习者水平挑出生词和短语，结合原句语境释义。":
-        "Picks new words and phrases from articles, novels and other reading at the learner’s level, and explains them in the context of the original sentence.",
+    "从文章、小说等阅读材料中，按学习者水平挑出生词和短语，核对词典释义。":
+        "Select words and phrases at your level from reading materials and check their meanings against a dictionary.",
     "单词 · 单词书/教材": "Vocabulary · Word book / textbook",
-    "整理单词书或教材词汇表（支持扫描件）。书上的例句原样保留，没有例句的用词典里的，词典也没有才让 AI 按释义造一个。":
-        "Organizes word books and textbook vocabulary lists (scans supported). Book examples are kept as is; otherwise the dictionary's example is used, and AI writes one from the meaning only if the dictionary has none.",
+    "整理单词书或教材词汇表（支持扫描件）。保留教材例句，默认不另造例句。":
+        "Organize vocabulary from textbooks or scans. Original examples are kept. Extra examples are optional.",
     "词典里没有这个词，可能是 OCR 认错了，已取消勾选，请核对": "Not in the dictionary, possibly an OCR error. Unchecked; please review",
     "编程技术": "Programming",
     "编程技术 · 填空卡": "Programming · Cloze",
@@ -245,7 +245,7 @@ EN: dict[str, str] = {
     "第 {} 页失败（已尝试 {} 次）：{}": "Page {} failed (tried {} times): {}",
     "第 {} 页：{}，{} 字": "Page {}: {}, {} characters",
     "第 {} 页是扫描页，正在识别文字…": "Page {} is scanned; recognizing text…",
-    "正在加载文字识别模型（首次使用会自动下载，约 30MB）…": "Loading the text recognition model (downloaded once, about 30 MB)…",
+    "正在加载文字识别模型（首次使用会按需下载）…": "Loading OCR models (downloaded on first use)…",
     "文字层": "text layer",
     "空白页": "blank page",
     "字数太少": "too little text",
@@ -319,6 +319,18 @@ EN: dict[str, str] = {
     "没有经过词典核对，已取消勾选，请确认": "Not checked against the dictionary. Unchecked; please review",
     "未核对": "Not checked",
     "未经语境确认": "Context not confirmed",
+    "词义复核": "Sense check",
+    "Gemini Decision 2 置信度不足，请核对原句": "Low confidence from Gemini Decision 2. Review the original sentence.",
+    "Gemini Decision 2 没有返回有效结果，请手动核对": "Gemini Decision 2 returned no valid answer. Review manually.",
+    "词典里没有符合的义项，已经取消勾选，请核对": "No sense matched. This card is unchecked pending review.",
+    "用 Gemini Decision 2 选义（仅 Google Gemini，可能另计费）": "Use Gemini Decision 2 (Google Gemini only, extra charges may apply)",
+    "仅在需要补充释义时把单词和候选义项发给 Google，选择常用义。置信度低于 90% 时不自动勾选。":
+        "To fill in missing translations, send the word and possible senses to Google to select a common meaning. Confidence below 90% requires review.",
+    "词形或原文存疑，请核对": "Check the spelling against the source.",
+    "词典没有目标语言的译词，请手动核对": "No translation in the target language. Review manually.",
+    "释义与词典不一致，请核对": "The meaning differs from the dictionary. Review it.",
+    "含 AI 例句或翻译，请核对后勾选": "Check the AI example or translation before selecting.",
+    "内容已修改，请重新核对后勾选": "Edited. Review before selecting.",
     "由 AI 对照词典义项确认": "Confirmed by AI against the dictionary senses",
     "由 AI 按词典义项译出": "Translated by AI from the dictionary sense",
     "释义和词典的义项都对不上": "The meaning matches none of the dictionary senses",
@@ -435,8 +447,8 @@ EN: dict[str, str] = {
     "词典 Key": "Dictionary key",
     "免费申请：krdict.korean.go.kr → 오픈 API（只需邮箱）；不填也能用维基词典":
         "Free: krdict.korean.go.kr → 오픈 API (email only); leave it blank to use Wiktionary",
-    "API Key 只保存在这台电脑上（~/Library/Application Support/CardMaker），不会上传到除大模型平台以外的任何地方。":
-        "Your API key is stored only on this computer (~/Library/Application Support/CardMaker) and is sent nowhere except the AI provider.",
+    "更换平台或接口地址后请重新填写 Key。没有百炼 Key 时，百炼发音会自动改用系统语音。":
+        "Re-enter your key after changing providers or URLs. Without a DashScope key, speech uses the system voice.",
     "测试连接": "Test connection",
     "保存": "Save",
     "正在连接…": "Connecting…",
@@ -547,6 +559,8 @@ EN: dict[str, str] = {
     "难度分布：{}": "Difficulty: {}",
     "Token：输入 {}（缓存命中 {}）/ 输出 {}，共 {}，调用 {} 次": "Tokens: input {} (cached {}) / output {}, total {}, {} calls",
     "其中词典核对：{} token，调用 {} 次": "Of which dictionary check: {} tokens, {} calls",
+    "其中 API OCR：{} token，调用 {} 次": "API OCR: {} tokens, {} calls",
+    "Gemini Decision 2：{} token，费用另计": "Gemini Decision 2: {} tokens, priced separately",
     "费用：约 {} 元（{}；单价 输入 {} / 输出 {} 元每百万 token）": "Cost: ≈ {} CNY ({}; price input {} / output {} CNY per 1M tokens)",
     "费用：0 元（本地模型 {}）": "Cost: 0 CNY (local model {})",
     "平均每张卡：{} token，{} 秒，约 {} 元": "Per card: {} tokens, {} s, ≈ {} CNY",

@@ -50,9 +50,6 @@ class SettingsDialog(QDialog):
 
         self.key = QLineEdit()
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
-        current = self.settings.llm.api_key
-        self.key.setPlaceholderText(tr(f"已设置（{mask_key(current)}）。要更换就在这里粘贴新的"
-                                    if current else "在这里粘贴 API Key"))
         show = QCheckBox(tr("显示"))
         show.toggled.connect(lambda on: self.key.setEchoMode(
             QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password))
@@ -66,6 +63,8 @@ class SettingsDialog(QDialog):
         self.model.setEditable(True)
         self._fill_models(self.platform.currentData(), self.settings.llm.model)
         self.url = QLineEdit(self.settings.llm.base_url)
+        self.url.textChanged.connect(self._reset_key)
+        self._reset_key()
         form.addRow(tr("模型"), self.model)
         form.addRow(tr("接口地址"), self.url)
         price_row = QHBoxLayout()
@@ -114,6 +113,14 @@ class SettingsDialog(QDialog):
         self.dict_enabled.setToolTip(tr("用词典核对单词释义，防止 AI 写错意思（韩语查《韩国语基础词典》，英语、中文查维基词典）"))
         self.dict_enabled.setChecked(self.settings.dictionary.enabled)
         form.addRow(tr("词典核对"), self.dict_enabled)
+        self.decision = QCheckBox(tr("用 Gemini Decision 2 选义（仅 Google Gemini，可能另计费）"))
+        self.decision.setToolTip(tr("仅在需要补充释义时把单词和候选义项发给 Google，选择常用义。置信度低于 90% 时不自动勾选。"))
+        self.decision.setChecked(self.settings.llm.use_decision)
+        form.addRow(tr("词义复核"), self.decision)
+        self.platform.currentIndexChanged.connect(self._update_decision)
+        self.url.textChanged.connect(self._update_decision)
+        self.dict_enabled.toggled.connect(self._update_decision)
+        self._update_decision()
         self.dict_key = QLineEdit()
         self.dict_key.setEchoMode(QLineEdit.EchoMode.Password)
         current_dict = self.settings.dictionary.krdict_key
@@ -121,8 +128,7 @@ class SettingsDialog(QDialog):
                                          else "免费申请：krdict.korean.go.kr → 오픈 API（只需邮箱）；不填也能用维基词典"))
         form.addRow(tr("词典 Key"), self.dict_key)
         layout.addLayout(form)
-        layout.addWidget(label("API Key 只保存在这台电脑上（~/Library/Application Support/CardMaker），"
-                               "不会上传到除大模型平台以外的任何地方。", "Hint", wrap=True))
+        layout.addWidget(label("更换平台或接口地址后请重新填写 Key。没有百炼 Key 时，百炼发音会自动改用系统语音。", "Hint", wrap=True))
 
         test_row = QHBoxLayout()
         self.test_button = QPushButton(tr("测试连接"))
@@ -164,6 +170,9 @@ class SettingsDialog(QDialog):
         if key in LLM_PRESETS:
             self._fill_models(key, LLM_PRESETS[key]["model"])
             self.url.setText(LLM_PRESETS[key]["base_url"])
+        else:
+            self.url.clear()
+        self._reset_key()
         self.key.setEnabled(key != "ollama")
         self._enable_prices(key)
         if key == "ollama":  # 本地模型一次只算一页，同时发多页只会排队超时
@@ -173,8 +182,27 @@ class SettingsDialog(QDialog):
         for box in (self.price_in, self.price_out):  # 本地模型不花钱
             box.setEnabled(provider != "ollama")
 
+    def _update_decision(self) -> None:
+        active = self.dict_enabled.isChecked() and self.form_llm_settings().official_gemini
+        self.decision.setEnabled(active)
+        if not active:
+            self.decision.setChecked(False)
+
+    def _saved_key(self) -> str:
+        saved = self.settings.llm
+        if (self.platform.currentData() == saved.provider
+                and self.url.text().strip().rstrip("/") == saved.base_url.rstrip("/")):
+            return saved.api_key
+        return ""
+
+    def _reset_key(self) -> None:
+        self.key.clear()
+        current = self._saved_key()
+        self.key.setPlaceholderText(tr(f"已设置（{mask_key(current)}）。要更换就在这里粘贴新的"
+                                       if current else "在这里粘贴 API Key"))
+
     def form_llm_settings(self) -> LLMSettings:
-        """按窗口里填的内容组装一份大模型设置（没粘贴新 Key 时沿用原来的）。"""
+        """只有平台和接口地址都没变时才沿用原来的 Key。"""
         llm = self.settings.llm.model_copy(deep=True)
         provider = self.platform.currentData()
         if provider in LLM_PRESETS:
@@ -185,8 +213,8 @@ class SettingsDialog(QDialog):
         llm.base_url = self.url.text().strip()
         llm.price_input_per_m, llm.price_output_per_m = self.price_in.value(), self.price_out.value()
         typed, _ = clean_pasted_key(self.key.text())
-        if typed:
-            llm.api_key = typed
+        llm.api_key = typed or self._saved_key()
+        llm.use_decision = self.decision.isChecked() and llm.official_gemini
         return llm
 
     def _test(self) -> None:

@@ -149,6 +149,8 @@ class CardMakerTools:
         if target.suffix.lower() != ".apkg":
             target = target / f"{result.book_title}.apkg"
         cards = [c for c in result.cards if c.selected]
+        if not cards:
+            raise ValueError("没有已确认的卡片，请先在预览中逐张核对")
         export_apkg(cards, template.note_type, template.spec.tags, result.book_title,
                     self._options(result.book_title, "", directions), target)
         return f"已导出 {len(cards)} 张卡片：{target}\n双击这个文件就会导入 Anki。"
@@ -158,6 +160,8 @@ class CardMakerTools:
 
         result, template = self._result(task_id)
         cards = [c for c in result.cards if c.selected]
+        if not cards:
+            raise ValueError("没有已确认的卡片，请先在预览中逐张核对")
         client = self.anki_factory() if self.anki_factory else AnkiConnect(self.settings.anki_url)
         options = self._options(result.book_title, deck, directions)
         report = import_to_anki(client, cards, template.note_type, template.spec.tags, result.book_title, options)

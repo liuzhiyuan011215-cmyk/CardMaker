@@ -112,10 +112,16 @@ def ensure_note_type(client: AnkiConnect, note_type: NoteType) -> str:
     return name
 
 
-def import_to_anki(client: AnkiConnect, cards: list[Card], note_type_key: str, template_tags: list[str],
-                   book_title: str, options: ImportOptions, media: list[Path] = ()) -> ImportReport:
+def _check_export(cards: list[Card], note_type_key: str, options: ImportOptions) -> None:
+    if not cards or any(not c.selected for c in cards):
+        raise ValueError("请核对并勾选要导出的卡片")
     if has_directions(note_type_key) and not (options.forward or options.reverse):
         raise ValueError("至少要选一个方向")
+
+
+def import_to_anki(client: AnkiConnect, cards: list[Card], note_type_key: str, template_tags: list[str],
+                   book_title: str, options: ImportOptions, media: list[Path] = ()) -> ImportReport:
+    _check_export(cards, note_type_key, options)
     note_type = resolve_note_type(note_type_key, options)
     model = ensure_note_type(client, note_type)
     client.create_deck(options.deck)  # 已存在时什么都不做
@@ -155,8 +161,7 @@ def export_apkg(cards: list[Card], note_type_key: str, template_tags: list[str],
                 options: ImportOptions, path: Path, media: list[Path] = ()) -> Path:
     import genanki
 
-    if has_directions(note_type_key) and not (options.forward or options.reverse):
-        raise ValueError("至少要选一个方向")
+    _check_export(cards, note_type_key, options)
     note_type = resolve_note_type(note_type_key, options)
     model = genanki.Model(stable_id(f"model:{note_type.name}"), note_type.name,
                           fields=[{"name": f} for f in note_type.fields],

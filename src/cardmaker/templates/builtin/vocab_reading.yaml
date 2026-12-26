@@ -2,7 +2,7 @@ id: vocab_reading
 name: 单词 · 阅读材料
 icon: 📖
 order: 1
-description: 从文章、小说等阅读材料中，按学习者水平挑出生词和短语，结合原句语境释义。
+description: 从文章、小说等阅读材料中，按学习者水平挑出生词和短语，核对词典释义。
 note_type: vocab
 dedup_key: word
 tags: ["CardMaker::单词"]
@@ -27,11 +27,11 @@ params:
   source_translation:
     label: 翻译原句
     type: bool
-    default: true
+    default: false
   ai_example:
     label: 另造 AI 例句
     type: bool
-    default: true
+    default: false
 
 system_prompt: |
   你是一位经验丰富的外语教师，擅长从真实的阅读材料中为学习者挑选值得记忆的单词和短语，制作 Anki 记忆卡片。
@@ -56,7 +56,7 @@ user_prompt: |
   - surface：它在原文中实际出现的样子（如 방치되기），必须与原文一字不差。
   - pos：词性简写。韩语词用：名、代、数、形、副、冠、感、依存名词，动词及物写"他"、不及物写"自"；
     英语词用：n. / v. / adj. / adv. / prep.；短语写"短语"，句型写"句型"。
-  - meaning：结合原句语境的释义，必须用{{ meaning_language }}写（不管原文和这份说明是什么语言），简洁，最多两个义项，第一个义项必须是本句中的意思。
+  - meaning：用{{ meaning_language }}写一个常用的简短释义，拿不准就留空。多义词不需要按原句选义。
   - source_sentence：word 所在的完整原句，必须从【本页正文】中原样复制，不能改动任何字符。
   {% if source_translation %}
   - source_translation：把原句译成{{ meaning_language }}；原句本来就是{{ meaning_language }}时留空。
@@ -79,7 +79,7 @@ output:
     surface: {label: "原文形式", description: "在原文中出现的形式，与原文完全一致"}
     kind: {label: "类型", enum: [word, phrase], description: "word=单词，phrase=短语或句型"}
     pos: {label: "词性", description: "词性简写"}
-    meaning: {label: "释义", required: true, description: "结合原句语境的释义"}
+    meaning: {label: "释义", description: "常用释义，拿不准时留空"}
     difficulty: {label: "难度", description: "难度估计，如 TOPIK 5级、CEFR C1"}
     source_sentence: {label: "原句", required: true, description: "原句，从正文原样复制"}
     source_translation: {label: "原句翻译", when: source_translation, description: "原句的翻译"}

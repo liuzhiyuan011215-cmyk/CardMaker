@@ -28,6 +28,13 @@
 | ![확인 및 가져오기](docs/screenshots/04_review.png) | ![Anki 카드](docs/screenshots/08_anki.png) |
 
 ### 주요 기능
+
+**0.2.0에서 달라진 점**
+
+- 문장이 있는 다의어는 문맥에 맞는 의미를 고릅니다. 의미를 확정할 수 없으면 자동 선택하지 않습니다. 미리보기에서 사전 근거와 수정 전 뜻을 확인할 수 있습니다.
+- 설정에서 Google Gemini의 공식 주소와 사전 대조를 선택하면 [Gemini Decision 2](https://aistudio.google.com/docs/decisions-api)를 켤 수 있습니다. 기본값은 꺼짐입니다. 사용 시 단어, 원문 또는 뜻, 후보 의미를 Google로 보냅니다. 신뢰도 90% 미만이거나 유효한 답이 없으면 직접 확인해야 합니다. 90%는 초기 기준이며 실제 정확도를 뜻하지 않습니다. [별도 요금과 데이터 사용 조건](https://aistudio.google.com/docs/pricing#gemini-decision-2)을 확인하세요.
+- 새 작업은 재개해도 편집, 삭제, 선택 및 가져오기 상태를 유지합니다. 검색 상태에서는 화면에 표시된 카드만 일괄 선택합니다. 모델 제공업체 또는 주소 변경 시 키를 다시 입력하세요.
+
 - **텍스트 추출 + OCR**: 텍스트 층이 있으면 바로 읽고, 스캔본은 로컬 OCR(Qota-OCR / RapidOCR) 또는 설정에서 멀티모달 LLM API OCR을 선택할 수 있습니다.
 - **이중언어 사전 검증 (환각 억제)**: 단어 언어와 뜻 언어(한·영·중 6개 방향)에 따라 사전을 자동 선택합니다.
   - 한국어 단어 → 국립국어원 한국어기초사전(krdict API)
@@ -59,11 +66,11 @@ python -m venv .venv
 .venv\Scripts\cardmaker-gui
 ```
 
-- **테스트 실행 (API Key 불필요, 전체 238개 테스트)**:
+- **테스트 실행 (API Key 불필요)**:
   ```bash
   # macOS
   .venv/bin/pytest -m "not slow"   # 빠른 테스트
-  .venv/bin/pytest                 # 전체 238개 테스트
+  .venv/bin/python -m pytest       # 전체 테스트
   # Windows
   .venv\Scripts\pytest -m "not slow"
   ```
@@ -101,6 +108,15 @@ python -m venv .venv
 > 11 月 12 日面谈后，在 `liu/after-review` 分支完成了 Windows 适配（`os.getuid`、权限测试、Windows 系统发音）、三本本地离线词典客户端（韩语维基词典、ECDICT、PanLex）、以及实测发现的释义比对与手写材料 bug 修复。AI 协助编写的测试、建库脚本和配置改动均在提交说明中标明了 `(AI)` 或 `(AI 협업)`。
 
 ### 核心功能
+
+**0.2.0 自用版**
+
+- 有原句时，多义词需要按语境选义。预览里可以直接看词典依据和原释义。没有可靠答案时取消勾选。修改已核对的单词、释义或原句后，请重新确认。搜索或筛选后的全选、全不选只影响当前列表，导入仍包含所有已勾选的卡片。
+- 默认沿用当前模型核对。要用 [Gemini Decision 2](https://aistudio.google.com/docs/decisions-api)，在设置中选择 Google Gemini 官方接口，填写对应的 Key，开启词典核对和「词义复核」。此项默认关闭，开启后会把待核对的词、原句或释义和候选义项发送给 Google。低于 90%、没有匹配项或请求失败都留给你确认。90% 是初始门槛，不代表实际准确率。Decision 的用量另列，不套用生成模型的单价。使用前请查看 [Google 的价格及数据使用说明](https://aistudio.google.com/docs/pricing#gemini-decision-2)。
+- 新任务续传会保留已经保存的修改、勾选、删除和导入状态。旧任务没有原始标识时按原单词匹配，无法还原以前已被覆盖的修改。API OCR 用量随成功创建的任务保存。
+- 更换平台或接口地址后须重填密钥。未配置独立百炼语音 Key 时，只有官方百炼预设能共用模型 Key，其他平台改用系统发音。
+- 本机开发启动器与本目录的 `.venv`、`src` 配套使用，移动时请保留整个目录。运行会沿用原 CardMaker 的配置、词典和历史数据库。首次使用时会自动补充用量字段。测试环境通过 `CARDMAKER_HOME` 独立存放。
+
 - **文字提取与 OCR**：PDF 有文字层时直接读取；扫描件支持本地 OCR（Qota-OCR / RapidOCR），也可在设置中切换大模型 API OCR。
 - **按语言方向分流的词典核对**：支持中、韩、英三语互学共 6 个方向——韩语词查韩国语基础词典（krdict），英→中查本地 **ECDICT**，英/中→韩先查本地**韩语版维基词典**、查不到再查 **PanLex** 兜底，中→英查英语版维基词典。未通过词典核对的卡片自动取消勾选。
 - **跨平台支持（Windows & macOS）**：支持 Windows PowerShell 系统语音与 macOS `say` 发音、云端 TTS，提供韩语 / 中文 / 英语三语界面。
@@ -124,11 +140,11 @@ python -m venv .venv
 .venv\Scripts\cardmaker-gui
 ```
 
-- **运行测试（无需 API Key，全部 238 个测试）**：
+- **运行测试（无需 API Key）**：
   ```bash
   # macOS
   .venv/bin/pytest -m "not slow"   # 快速测试
-  .venv/bin/pytest                 # 全部 238 个测试
+  .venv/bin/python -m pytest       # 全部测试
   # Windows
   .venv\Scripts\pytest -m "not slow"
   ```

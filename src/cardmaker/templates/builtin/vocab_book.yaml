@@ -2,7 +2,7 @@ id: vocab_book
 name: 单词 · 单词书/教材
 icon: 📘
 order: 2
-description: 整理单词书或教材词汇表（支持扫描件）。书上的例句原样保留，没有例句的用词典里的，词典也没有才让 AI 按释义造一个。
+description: 整理单词书或教材词汇表（支持扫描件）。保留教材例句，默认不另造例句。
 note_type: vocab
 dedup_key: word
 tags: ["CardMaker::单词"]
@@ -12,6 +12,11 @@ params:
     label: 释义语言
     default: 中文
     choices: ["中文", "韩语", "英语"]
+
+  add_examples:
+    label: 另造 AI 例句
+    type: bool
+    default: false
 
 system_prompt: |
   你是一位严谨的外语教材编辑，负责把单词书或教材词汇表整理成 Anki 卡片数据。
@@ -24,8 +29,8 @@ user_prompt: |
   规则：
   1. 页面上的每个词条都要收录，不要挑选，也不要添加页面上没有的词条。页眉、标题、页码、说明文字不是词条。
   2. word：词条本身（外语），与页面一字不差；OCR 认错也不要改，后面会用词典检查。
-  3. pos：把书上的词性标注整理成简写，如 [自] → 自、[名] → 名；书上没有标注时根据词义判断。
-  4. meaning：照录书上的释义，只整理格式（去掉 @、③、□ 这类识别出来的杂符号），不改写、不增删意思；书上没有释义时，才用{{ meaning_language }}给出简洁释义。
+  3. pos：把书上的词性标注整理成简写，如 [自] → 自、[名] → 名；书上没有标注时留空。
+  4. meaning：照录书上的释义，只整理格式（去掉 @、③、□ 这类识别出来的杂符号），不改写、不增删意思；书上没有释义时留空，由词典提供{{ meaning_language }}释义。
   5. book_example：书上该词条的例句，原样照录，去掉"예)"、"例："之类的前缀；书上没有例句就留空 ""。
      book_example_translation：书上例句的翻译，原样照录；没有就留空。
 
@@ -36,17 +41,17 @@ user_prompt: |
 
 output:
   list_key: items
-  grounded: [word, book_example]  # 防编造：词条和书上例句必须能在页面中找到
+  grounded: [word, book_example, book_example_translation]  # 例句译文也要出现在原文中
   dictionary: {word: word, meaning: meaning, sentence: book_example, keep_sentence: true, example: ai_example, example_translation: ai_example_translation}  # 释义拿词典核对，定下来之后才配例句
   fields:
     word: {label: "单词", required: true, description: "词条本身"}
     pos: {label: "词性", description: "词性简写"}
-    meaning: {label: "释义", required: true, description: "书上的释义（照录）"}
+    meaning: {label: "释义", description: "书上的释义（照录）"}
     book_example: {label: "教材例句", description: "书上的例句，原样照录；没有则为空"}
     book_example_translation: {label: "教材例句翻译", description: "书上例句的翻译；没有则为空"}
     ocr_suspect: {label: "疑似错字", description: "可能被 OCR 认错的字（把一个字认成了另一个字），按前后文判断，写成「原样→应该是」，多处用分号隔开；符号、空格、页码、序号不算错字；不要直接改到其他字段里；没有就留空"}
-    ai_example: {label: "例句", later: true, description: "书上没有例句时，词典的例句或按释义新造的例句"}
-    ai_example_translation: {label: "例句翻译", later: true, description: "ai_example 的翻译"}
+    ai_example: {label: "例句", when: add_examples, later: true, description: "书上没有例句时，词典的例句或按释义新造的例句"}
+    ai_example_translation: {label: "例句翻译", when: add_examples, later: true, description: "ai_example 的翻译"}
 
 card_fields:
   Front: "{{ word }}"

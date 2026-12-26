@@ -65,7 +65,9 @@
   {% set f = card.fields %}
   <section class="card-row">
     <div class="side">
-      <div class="side-title">正面 · #{{ loop.index }} · p.{{ card.page_label }}</div>
+      <div class="side-title">正面 · #{{ loop.index }} · p.{{ card.page_label }}
+        {% if not card.selected %}<span class="badge warn">未勾选 · 未导出</span>{% endif %}
+      </div>
       {% if f.Front is defined and f.Meaning is defined %}
       <div class="front-word fwd-only">{{ f.Front | safe }}</div>
       <div class="front-meaning rev-only">{{ f.Meaning | safe }}</div>

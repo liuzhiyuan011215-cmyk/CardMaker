@@ -15,7 +15,7 @@ def cost_of(usage: Usage, options: dict) -> float | None:
     price_in, price_out = options.get("price_input_per_m") or 0, options.get("price_output_per_m") or 0
     if not (price_in or price_out):
         return None
-    return (usage.prompt_tokens * price_in + usage.completion_tokens * price_out) / 1_000_000
+    return ((usage.prompt_tokens - usage.decision_tokens) * price_in + usage.completion_tokens * price_out) / 1_000_000
 
 
 def money(value: float) -> str:
@@ -94,8 +94,13 @@ class RunResult:
         u = self.usage
         lines.append(f"Token：输入 {u.prompt_tokens:,}（缓存命中 {u.cached_tokens:,}）/ 输出 {u.completion_tokens:,}，"
                      f"共 {u.total_tokens:,}，调用 {u.calls} 次")
+        if "ocr_usage" in self.options:
+            ocr = Usage(**self.options["ocr_usage"])
+            lines.append(f"其中 API OCR：{ocr.total_tokens:,} token，调用 {ocr.calls} 次")
         if self.check_usage.calls:
             lines.append(f"其中词典核对：{self.check_usage.total_tokens:,} token，调用 {self.check_usage.calls} 次")
+        if u.decision_tokens:
+            lines.append(f"Gemini Decision 2：{u.decision_tokens:,} token，费用另计")
         cost, model = self.cost, self.options.get("model") or "?"
         if self.options.get("local_model"):
             lines.append(f"费用：0 元（本地模型 {model}）")

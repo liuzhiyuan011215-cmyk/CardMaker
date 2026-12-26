@@ -114,6 +114,19 @@ def test_cancel_then_resume(pdf, template, store):
     assert len(second.cards) == 3 and not second.cancelled
 
 
+def test_cancelled_cards_must_be_checked_before_import(pdf, template, store):
+    from test_meaning_check import FakeDictionary
+    cancel = threading.Event()
+    llm = PageFakeLLM({"PAGE1": reply(("확산되다", S1)), "PAGE2": reply(), "PAGE3": reply()})
+    first = run_generation(pdf, template, {"ai_example": False}, llm, GenerateOptions(min_chars=5),
+                           progress=lambda e: cancel.set() if e.stage == "generate" and e.done else None,
+                           cancel=cancel, store=store, dictionary=FakeDictionary())
+    assert first.cancelled and not first.cards[0].selected
+    assert first.cards[0].context["dict_check"]["status"] == "unchecked"
+    second = resume_task(store, first.task_id, llm, dictionary=FakeDictionary())
+    assert second.cards[0].context["dict_check"]["status"] == "not_found"
+
+
 def test_fatal_error_stops_task_and_can_resume(pdf, template, store):
     bad = PageFakeLLM({"PAGE1": FatalLLMError("API Key 不正确"), "PAGE2": FatalLLMError("API Key 不正确"),
                        "PAGE3": FatalLLMError("API Key 不正确")})
@@ -126,6 +139,18 @@ def test_fatal_error_stops_task_and_can_resume(pdf, template, store):
     good = PageFakeLLM({"PAGE1": reply(("확산되다", S1)), "PAGE2": reply(), "PAGE3": reply()})
     result = resume_task(store, task.id, good)
     assert len(result.cards) == 1 and store.get_task(task.id).status == DONE
+
+
+def test_history_without_dictionary_proof_must_be_reviewed(pdf, template, store):
+    llm = PageFakeLLM({"PAGE1": reply(("확산되다", S1)), "PAGE2": reply(), "PAGE3": reply()})
+    task = run_generation(pdf, template, {}, llm, GenerateOptions(min_chars=5), store=store)
+    c = task.cards[0]
+    c.selected = True
+    c.context["dict_check"] = {"status": "verified", "note": "由 AI 对照词典义项确认"}
+    store.save_cards(task.task_id, [c])
+    loaded, _ = load_result(store, task.task_id)
+    assert not loaded.cards[0].selected and loaded.cards[0].context["dict_check"]["status"] == "unchecked"
+    assert store.load_cards(task.task_id)[0].selected  # 读取时不回写
 
 
 def test_history_keeps_user_edits(pdf, template, store):
@@ -142,3 +167,19 @@ def test_history_keeps_user_edits(pdf, template, store):
     assert loaded.cards[0].fields["Meaning"] == "扩散，蔓延"
     assert loaded.cards[0].selected is False and loaded.cards[0].anki_status == "已导入"
     assert loaded.task_id == result.task_id and loaded.usage.calls == 3
+
+
+def test_resume_preserves_edits_selection_import_and_deletion(pdf, template, store):
+    first = run_generation(pdf, template, {"ai_example": False}, PageFakeLLM({
+        "PAGE1": reply(("확산되다", S1)), "PAGE2": ConnectionError(), "PAGE3": reply(("불분명하다", S3))
+    }), GenerateOptions(min_chars=5, max_attempts=1), store=store)
+    kept, removed = first.cards
+    kept.data.update(word="확산", meaning="扩散")
+    kept.fields = template.render_card_fields(kept.data, kept.context)
+    kept.selected, kept.anki_status = False, "已导入"
+    store.save_cards(first.task_id, [kept])
+
+    second = resume_task(store, first.task_id, PageFakeLLM({"PAGE2": reply(("방치되다", S2))}))
+    assert fronts(second) == [("확산", "1"), ("방치되다", "2")]
+    saved = store.load_cards(first.task_id)[0]
+    assert saved.fields["Meaning"] == "扩散" and not saved.selected and saved.anki_status == "已导入"

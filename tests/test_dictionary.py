@@ -64,6 +64,11 @@ def test_parse_search_reads_homographs_and_chinese_translations():
     assert entries[0].senses[0].definition.startswith("사람이나 동물의 몸에서")
 
 
+def test_wrong_language_translation_is_not_an_acceptable_gloss():
+    entries = parse_search(SAMPLE, "영어")
+    assert all(not s.trans_word for e in entries for s in e.senses)
+
+
 def test_api_error_becomes_friendly_message():
     with pytest.raises(DictError, match="词典 Key 不正确"):
         parse_search(ERROR_XML, "중국어")

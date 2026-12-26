@@ -77,6 +77,17 @@ def test_generate_check_export_and_import(tmp_path, make_pdf):
     assert [c["Front"] for c in cards] == ["확산되다", "방치되다"]
     assert json.loads(call(server, "list_tasks")[0])[0]["任务编号"] == task_id
 
+    # 没有词典时，必须先在预览里逐张确认。MCP 也不能绕过。
+    assert call(server, "export_apkg", task_id=task_id, path=str(tmp_path))[1]
+    assert call(server, "import_to_anki", task_id=task_id, deck=TEST_DECK)[1]
+    assert not fake.added and not list(tmp_path.glob("*.apkg"))
+    store = TaskStore(tmp_path / "mcp.db")
+    checked = store.load_cards(task_id)
+    for c in checked:
+        assert not c.selected
+        c.selected = c.context["reviewed"] = True
+        c.context["confirmed_pair"] = [c.data["word"], c.data["meaning"]]
+    store.save_cards(task_id, checked)
     text, is_error = call(server, "export_apkg", task_id=task_id, path=str(tmp_path))
     assert not is_error and len(list(tmp_path.glob("*.apkg"))) == 1
 

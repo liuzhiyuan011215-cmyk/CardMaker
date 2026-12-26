@@ -64,11 +64,15 @@ def choices(*pairs):
 
 def test_matches_glosses():
     pear = Sense(1, "", "梨", "梨树的果实。")
-    assert matches("梨", pear) and matches("梨子", pear) and matches("梨（水果）", pear)
-    assert matches("肚子；腹部", Sense(1, "", "肚子"))
+    assert matches("梨", pear) and matches("梨子", pear) and not matches("梨（苹果）", pear)
+    assert matches("肚子；腹部", Sense(1, "", "肚子，腹部"))
     assert not matches("果实", pear)  # 只出现在解释里不算
     assert not matches("打开", Sense(1, "", "关，盖，合", "把打开的东西关上。"))  # 真实发生过：反义词被当成对上了
     assert not matches("船", pear) and not matches("苹果", pear)
+    assert not matches("不可能", Sense(1, "", "可能"))
+    assert not matches("not allowed", Sense(1, "", "allowed"))
+    assert not matches("梨树", pear)
+    assert not matches("梨，船", pear)
 
 
 def test_single_sense_word_is_verified_without_asking_the_model(template):
@@ -83,15 +87,110 @@ def _non_direct(words=WORDS):
     return {k: [replace(e, source="其他词典") for e in es] for k, es in words.items()}
 
 
-def test_wrong_sense_is_corrected_from_the_dictionary(template):
-    # 有原句且字面对不上时，交给模型按原句选义项并更正；字面对上的直接确认、不调用模型
-    cards = [card(template, "배", "手机", "배를 깎아 먹었다."), card(template, "배", "梨", "배가 달고 맛있다.")]
+def test_all_real_senses_pass_regardless_of_sentence(template):
+    cards = [card(template, "배", m, "배를 깎아 먹었다.") for m in ("船", "梨", "肚子")]
+    llm = FakeLLM([])
+    assert check_meanings(cards, template, FakeDictionary(), llm) == {"verified": 3}
+    assert [c.data["meaning"] for c in cards] == ["船", "梨", "肚子"]
+    assert all(c.selected for c in cards) and not llm.calls
+
+
+@pytest.mark.parametrize("meaning", ["苹果", "梨，苹果", "船（苹果）", "不可能"])
+def test_unconfirmed_gloss_cannot_be_approved_by_model(template, meaning):
+    candidate = card(template, "배", meaning)
     llm = FakeLLM([choices((0, 1))])
-    stats = check_meanings(cards, template, FakeDictionary(), llm)
-    assert stats == {"corrected": 1, "verified": 1} and len(llm.calls) == 1
-    fixed = cards[0]
-    assert fixed.data["meaning"] == "肚子" and fixed.fields["Meaning"] == "名：肚子"
-    assert fixed.context["dict_check"]["original"] == "手机" and fixed.selected
+    check_meanings([candidate], template, FakeDictionary(), llm)
+    assert not candidate.selected and candidate.data["meaning"] == meaning
+    assert candidate.context["dict_check"]["status"] == "unmatched" and not llm.calls
+
+
+def test_empty_gloss_uses_ranked_dictionary_sense_not_an_assumed_entry_number(template):
+    # 故意打乱词典顺序、编号，词频只能重排真实候选。
+    entries = [replace(e, sup_no=9) for e in reversed(BAE)]
+    one, two = card(template, "배", ""), card(template, "배", "梨")
+    check_meanings([one, two], template, FakeDictionary({"배": entries}), FakeLLM([]))
+    assert one.selected and one.data["meaning"] == "船" and one.fields["Meaning"] == "名：船"
+    assert one.context["dict_check"]["target_code"] == "2"
+    assert two.selected and two.data["meaning"] == "梨"
+    only = card(template, "배", "")
+    check_meanings([only], template, FakeDictionary({"배": entries[:1]}), None)
+    assert only.data["meaning"] == "梨"
+
+
+def test_unrequested_ai_content_is_not_included_in_auto_selected_cards(make_pdf, template):
+    sentence = "배를 깎아 먹었다."
+    data = dict(word="배", meaning="梨", source_sentence=sentence, source_translation="编造",
+                example="编造", example_translation="编造")
+    llm = FakeLLM([json.dumps({"items": [data]})])
+    result = run_generation(make_pdf([sentence + " 오늘 즐거운 하루였다."]), template, {}, llm, GenerateOptions(min_chars=3),
+                            dictionary=FakeDictionary())
+    assert len(llm.calls) == 1 and result.cards[0].selected
+    assert "编造" not in str(result.cards[0].fields)
+
+
+def test_optional_ai_sentence_or_translation_stays_for_review(template):
+    c = card(template, "학교", "学校", "학교가 크다.")
+    check_meanings([c], template, FakeDictionary(), None)
+    llm = FakeLLM(replies([{"id": 0, "example": "학교는 작다.", "translation": "错误翻译"}]))
+    settle_examples([c], template, FakeDictionary(), llm, params={"ai_example": True})
+    assert not c.selected and c in meaning_check.pending_cards([c])
+    assert c.context["dict_check"]["source"] and "AI" in c.context["dict_check"]["note"]
+
+
+def test_book_with_no_printed_translation_fills_it_from_the_dictionary(make_pdf):
+    book = load_template("vocab_book")
+    llm = FakeLLM([json.dumps({"items": [{"word": "배", "meaning": ""}]})])
+    result = run_generation(make_pdf(["배     단어 시험 자료입니다."]), book, {}, llm,
+                            GenerateOptions(min_chars=3), dictionary=FakeDictionary())
+    assert len(llm.calls) == 1
+    assert result.cards[0].fields["Meaning"] == "船" and result.cards[0].selected
+
+
+def test_word_substring_is_not_proof_of_a_book_entry(make_pdf):
+    words = {"art": [Entry("4", "art", 0, "noun", [Sense(1, "art", "艺术")])]}
+    llm = FakeLLM([json.dumps({"items": [{"word": "art", "meaning": "艺术"}]})])
+    result = run_generation(make_pdf(["This is a shopping cart."]), load_template("vocab_book"), {}, llm,
+                            GenerateOptions(min_chars=3), dictionary=FakeDictionary(words, everything=True))
+    assert not any(c.selected for c in result.cards)
+
+
+def test_uncertain_source_or_disabled_dictionary_never_auto_selects(template):
+    suspect = card(template, "배", "船")
+    suspect.data["ocr_suspect"] = "배→빼"
+    near = replace(card(template, "배", "船"), grounding="approx")
+    absent = card(template, "배", "船", "사과가 맛있다.")
+    for c in [near, absent, suspect]:
+        check_meanings([c], template, FakeDictionary(), None)
+        assert not c.selected and c.context["dict_check"]["status"] == "ocr_suspect"
+    stale = card(template, "배", "船")
+    stale.context["dict_check"] = {"status": "verified"}
+    check_meanings([stale], template, None, None)
+    assert not stale.selected and stale.context["dict_check"]["status"] == "unchecked"
+
+
+def test_slow_dictionary_can_overlap_without_swapping_words(template, tmp_path):
+    from cardmaker.dictionary import Dictionaries, KrdictClient
+    from test_dictionary import SAMPLE
+
+    second = threading.Event()
+    def fetch(params, timeout):
+        if params["q"] == "배":
+            assert second.wait(1)
+        else:
+            second.set()
+        return SAMPLE
+
+    client = KrdictClient("fake", cache_path=tmp_path / "words.db", fetch=fetch)
+    cards = [card(template, "배", "船"), card(template, "배꼽", "肚脐")]
+    stats = check_meanings(cards, template, Dictionaries(client), None)
+    assert stats == {"verified": 2}
+    assert [c.context["dict_check"]["target_code"] for c in cards] == ["17001", "17100"]
+
+
+def test_wrong_headword_must_not_confirm_a_real_translation(template):
+    c = card(template, "배", "苹果")
+    check_meanings([c], template, FakeDictionary({"배": WORDS["사과"]}), None)
+    assert not c.selected
 
 
 def test_no_matching_sense_unchecks_the_card(template):
@@ -104,7 +203,7 @@ def test_no_matching_sense_unchecks_the_card(template):
 
 
 def test_unknown_words_phrases_and_non_korean_words(template):
-    cards = [card(template, "지어낸단어", "编的", "…"), card(template, "눈이 높다", "眼光高", "…", kind="phrase"),
+    cards = [card(template, "지어낸단어", "编的"), card(template, "눈이 높다", "眼光高", "", kind="phrase"),
              card(template, "alleviate", "减轻", "…")]
     dictionary = FakeDictionary()
     stats = check_meanings(cards, template, dictionary, FakeLLM([]))
@@ -135,12 +234,11 @@ def test_dictionary_failure_does_not_break_generation(template):
     assert all(not c.selected and c.context["dict_check"]["status"] == "error" for c in cards)
 
 
-def test_model_failure_falls_back_to_literal_match(template):
+def test_literal_match_does_not_require_a_model(template):
     cards = [card(template, "배", "梨", "배를 먹었다."), card(template, "사과", "香蕉", "사과를 먹었다.")]
     stats = check_meanings(cards, template, FakeDictionary(_non_direct()), FakeLLM(["不是 JSON"]))
     assert stats == {"verified": 1, "unmatched": 1}
-    assert cards[0].context["dict_check"]["note"] == "未经语境确认"
-    assert cards[0].selected and not cards[1].selected  # 字面对上词典的留下，对不上的不能默认进 Anki
+    assert cards[0].selected and not cards[1].selected
 
 
 def test_other_meaning_languages_are_held_for_review(template):
@@ -152,41 +250,26 @@ def test_other_meaning_languages_are_held_for_review(template):
 def test_generation_with_dictionary_saves_check_results(make_pdf, template):
     sentence = "배를 깎아 먹었다."
     pdf = make_pdf([f"{sentence} 공유 경제가 빠르게 확산되고 있다."])
-    item = {"word": "배", "surface": "배", "kind": "word", "pos": "名", "meaning": "手机", "difficulty": "TOPIK 1级",
+    item = {"word": "배", "surface": "배", "kind": "word", "pos": "名", "meaning": "船", "difficulty": "TOPIK 1级",
             "source_sentence": sentence}
-    llm = FakeLLM([json.dumps({"items": [item]}, ensure_ascii=False), choices((0, 1))])
+    llm = FakeLLM([json.dumps({"items": [item]}, ensure_ascii=False), choices((0, 3))])
     store = TaskStore()
     result = run_generation(pdf, template, {}, llm, GenerateOptions(min_chars=5), store=store,
                             dictionary=FakeDictionary())
-    assert result.cards[0].data["meaning"] == "肚子"
-    assert any("词典核对释义：已按词典更正 1" in line for line in result.summary_lines())
-    # 生成 1 次 + 核对选义项 1 次 + 配例句 1 次，每次 150
-    assert result.check_usage.calls == 2 and result.usage.total_tokens == 450
-    assert "其中词典核对：300 token，调用 2 次" in result.summary_text()
-    reloaded, _ = load_result(store, result.task_id)  # 存进数据库，历史记录里也看得到
-    assert reloaded.cards[0].context["dict_check"]["status"] == "corrected"
-    assert reloaded.usage.total_tokens == store.get_task(result.task_id).total_tokens == 450
+    assert result.cards[0].data["meaning"] == "船"
+    assert "词典核对释义：一致 1" in result.summary_text()
+    assert not result.check_usage.calls and len(llm.calls) == 1
+    reloaded, _ = load_result(store, result.task_id)
+    assert reloaded.cards[0].context["dict_check"]["status"] == "verified"
+    assert reloaded.usage.total_tokens == store.get_task(result.task_id).total_tokens == 150
 
 
-def test_cross_language_meanings_are_judged_against_the_dictionary_sense(template):
-    # 韩国人学英语：维基词典只有英语释义，字面比不了韩语释义 → 先选义项，再请模型对照这个义项判断
-    bank = [Entry("", "bank", 0, "noun", [Sense(1, "An institution where one can place and borrow money."),
-                                          Sense(2, "The edge of a river, lake, or other watercourse.")],
-                  source=WIKTIONARY_NAME)]
-    cards = [card(template, "bank", "은행", "I put money in the bank."),
-             card(template, "bank", "은행", "We sat on the bank of the river.")]
-    verdicts = json.dumps({"results": [{"id": 0, "same": True}, {"id": 1, "same": False, "fix": "강둑"}]},
-                          ensure_ascii=False)
-    llm = FakeLLM([choices((0, 1), (1, 2)), verdicts])
-    words = {"bank": bank, "강둑": [Entry("7", "강둑", 0, "명사", [Sense(1, "강의 둑.", "bank; riverbank")])]}
-    stats = check_meanings(cards, template, FakeDictionary(words, everything=True), llm, "韩语")
-    assert stats == {"verified": 1, "corrected": 1} and all(c.selected for c in cards)
-    fixed = cards[1]
-    assert fixed.data["meaning"] == "강둑" and fixed.context["dict_check"]["original"] == "은행"
-    assert fixed.context["dict_check"]["source"] == WIKTIONARY_NAME
-    judge_prompt = llm.calls[1][1]["content"]
-    assert "The edge of a river" in judge_prompt and "은행" in judge_prompt  # 只拿选中的义项来对照
-    assert "은행" not in llm.calls[0][1]["content"]  # 选义项时看不到卡片上的释义
+def test_english_definition_alone_cannot_verify_a_korean_gloss(template):
+    bank = Entry("", "bank", 0, "noun", [Sense(1, "A financial institution.")], source=WIKTIONARY_NAME)
+    c = card(template, "bank", "은행", "I put money in the bank.")
+    llm = FakeLLM([choices((0, 1)), json.dumps({"results": [{"id": 0, "same": True}]})])
+    stats = check_meanings([c], template, FakeDictionary({"bank": [bank]}, everything=True), llm, "韩语")
+    assert stats == {"unchecked": 1} and not c.selected and not llm.calls
 
 
 def test_later_homographs_are_not_crowded_out(monkeypatch):
@@ -205,7 +288,7 @@ def test_local_models_only_compare_literally(template):
     llm = LocalLLM([])
     stats = check_meanings(cards, template, FakeDictionary(_non_direct()), llm)
     assert stats == {"verified": 2} and llm.calls == []
-    assert cards[0].data["meaning"] == "船" and cards[0].context["dict_check"]["note"] == "未经语境确认"
+    assert all(c.selected for c in cards) and cards[0].data["meaning"] == "船"
 
 
 # ---------------------------------------------------------------------- 释义定下来之后配例句、复查
@@ -213,25 +296,20 @@ def replies(*results):
     return [json.dumps({"results": r}) for r in results]
 
 
-def test_wrong_meaning_is_replaced_then_dictionary_example_is_used(template):
-    """AI 把 배 写成「手机」：词典改掉释义，例句用选中义项的词典例句，模型只负责翻译。"""
-    words = {"배": [Entry("2", "배", 2, "명사", [Sense(1, "배를 타다.", "船", example="배를 타고 섬에 갔다.")]),
-                    Entry("3", "배", 3, "명사", [Sense(1, "배나무의 열매.", "梨", example="배가 달다.")])]}
-    cards = [card(template, "배", "手机", "배가 항구에 도착했다.")]
-    llm = FakeLLM([choices((0, 1)), *replies([{"id": 0, "translation": "坐船去了岛上。"}])])
-    check_meanings(cards, template, FakeDictionary(words), llm)
-    settle_examples(cards, template, FakeDictionary(words), llm)
-    fixed = cards[0]
-    assert fixed.data["meaning"] == "船" and fixed.data["example"] == "배를 타고 섬에 갔다."
-    assert fixed.data["example_translation"] == "坐船去了岛上。" and fixed.selected
-    assert fixed.fields["ExampleLabel"] == "词典例句" and len(llm.calls) == 2 and "dictionary_sense" in llm.calls[1][1]["content"]
+def test_conflict_never_gets_an_invented_example(template):
+    c = card(template, "배", "手机", "배가 항구에 도착했다.")
+    llm = FakeLLM([])
+    check_meanings([c], template, FakeDictionary(), llm)
+    settle_examples([c], template, FakeDictionary(), llm, params={"ai_example": True})
+    assert not c.selected and c.data["meaning"] == "手机" and not llm.calls
+    assert c.context["dict_check"]["target_code"] == "2"
 
 
 def test_model_writes_the_example_from_the_settled_meaning_when_dictionary_has_none(template):
     cards = [card(template, "학교", "学校", "학교에 갔다.")]
     cards[0].context["dict_check"] = {"status": "verified", "sense": "학교 学校"}
     llm = FakeLLM(replies([{"id": 0, "example": "학교가 가깝다.", "translation": "学校很近。"}]))
-    settle_examples(cards, template, FakeDictionary(), llm)
+    settle_examples(cards, template, FakeDictionary(), llm, params={"ai_example": True})
     assert cards[0].data["example"] == "학교가 가깝다." and cards[0].fields["ExampleLabel"] == "AI 例句"
     assert '"meaning": "学校"' in llm.calls[0][1]["content"]
 
@@ -241,7 +319,8 @@ def test_krdict_example_comes_from_the_detail_lookup(template):
     dictionary.view_examples[("4", 1)] = "학교에 다닌다."
     cards = [card(template, "학교", "学校", "학교에 갔다.")]
     cards[0].context["dict_check"] = {"status": "verified", "target_code": "4", "sense_order": 1}
-    settle_examples(cards, template, dictionary, FakeLLM(replies([{"id": 0, "translation": "上学。"}])))
+    settle_examples(cards, template, dictionary, FakeLLM(replies([{"id": 0, "translation": "上学。"}])),
+                    params={"ai_example": True})
     assert cards[0].data["example"] == "학교에 다닌다."
 
 
@@ -249,7 +328,7 @@ def test_dictionary_example_without_the_word_is_ignored(template):
     cards = [card(template, "학교", "学校", "학교에 갔다.")]
     cards[0].context["dict_check"] = {"status": "verified", "example": "아무 상관 없는 문장."}
     llm = FakeLLM(replies([{"id": 0, "example": "학교가 크다.", "translation": "学校大。"}]))
-    settle_examples(cards, template, FakeDictionary(), llm)
+    settle_examples(cards, template, FakeDictionary(), llm, params={"ai_example": True})
     assert cards[0].data["example"] == "학교가 크다."
 
 
@@ -283,19 +362,11 @@ def test_word_missing_from_the_dictionary_is_reported_and_unchecked(template):
     assert not cards[0].selected and check["status"] == "not_found" and "OCR" in check["note"] and not llm.calls
 
 
-def test_korean_meanings_are_replaced_with_the_dictionary_definition(template):
-    # 韩语→韩语：释义说法不同但意思对就保留；意思不对时直接用词典原话，不用模型写的 fix
-    words = {"절감하다": [Entry("1", "절감하다", 1, "동사", [Sense(1, "매우 크고 강하게 느끼다.", native=True)], source="其他词典"),
-                      Entry("2", "절감하다", 2, "동사", [Sense(1, "아껴서 줄이다.", native=True)], source="其他词典")]}
-    sentence = "유지 비용을 절감할 수 있다."
-    cards = [card(template, "절감하다", "비용을 줄여서 아끼다.", sentence),
-             card(template, "절감하다", "손잡이를 잡다.", sentence)]
-    verdicts = json.dumps({"results": [{"id": 0, "same": True}, {"id": 1, "same": False, "fix": "모델이 쓴 말"}]},
-                          ensure_ascii=False)
-    llm = FakeLLM([choices((0, 2), (1, 2)), verdicts])
-    assert check_meanings(cards, template, FakeDictionary(words), llm, "韩语") == {"verified": 1, "corrected": 1}
-    assert cards[0].data["meaning"] == "비용을 줄여서 아끼다."
-    assert cards[1].data["meaning"] == "아껴서 줄이다." and cards[1].context["dict_check"]["original"] == "손잡이를 잡다."
+def test_native_dictionary_only_confirms_real_definitions(template):
+    words = {"절감하다": [Entry("2", "절감하다", 2, "동사", [Sense(1, "아껴서 줄이다.", native=True)])]}
+    cards = [card(template, "절감하다", "아껴서 줄이다."), card(template, "절감하다", "손잡이를 잡다.")]
+    assert check_meanings(cards, template, FakeDictionary(words), None, "韩语") == {"verified": 1, "unmatched": 1}
+    assert cards[0].selected and not cards[1].selected
 
 
 def test_examples_in_the_meaning_language_are_not_translated(template):
@@ -305,37 +376,19 @@ def test_examples_in_the_meaning_language_are_not_translated(template):
     written = json.dumps({"results": [{"id": 1, "example": "통증을 완화하는 약이다.", "translation": "통증을 완화하는 약이다."}]},
                          ensure_ascii=False)
     llm = FakeLLM([written])
-    settle_examples(cards, template, FakeDictionary(), llm, "韩语")
+    settle_examples(cards, template, FakeDictionary(), llm, "韩语", {"ai_example": True})
     assert len(llm.calls) == 1 and "방치되다" not in llm.calls[0][1]["content"]  # 词典例句不用再问模型
     assert cards[0].data["example_translation"] == "" and cards[0].data["example_source"] == "dict"
     assert cards[1].data["example"] == "통증을 완화하는 약이다." and cards[1].data["example_translation"] == ""
 
 
-def test_ai_translated_meaning_must_pass_a_reverse_lookup(template):
-    # 真实发生过：postpone 被 AI 译成「연루하다」（被牵连）还被勾选
-    postpone = [Entry("", "postpone", 0, "verb", [Sense(1, "To delay or put off an event.")], source=WIKTIONARY_NAME)]
-    words = {"postpone": postpone,
-             "연기하다": [Entry("1", "연기하다", 1, "동사", [Sense(1, "미루다.", "defer; postpone")])],
-             "연루하다": [Entry("2", "연루하다", 0, "동사", [Sense(1, "휘말리다.", "be an accomplice; be involved")])]}
-
-    def run(fix):
-        cards = [card(template, "postpone", "취소하다", "The event was postponed.")]
-        verdict = json.dumps({"results": [{"id": 0, "same": False, "fix": fix}]}, ensure_ascii=False)
-        check_meanings(cards, template, FakeDictionary(words, everything=True), FakeLLM([choices((0, 1)), verdict]), "韩语")
-        return cards[0]
-
-    good, bad = run("연기하다"), run("연루하다")
-    assert good.selected and good.context["dict_check"]["status"] == "corrected"
-    assert not bad.selected and bad.context["dict_check"]["status"] == "unmatched"
-    assert bad.context["dict_check"]["original"] == "취소하다"  # 用户能同时看到原释义和 AI 译的
-
-
-def test_ai_translated_meaning_cannot_be_confirmed_in_other_languages(template):
-    bank = [Entry("", "bank", 0, "noun", [Sense(1, "The edge of a river.")], source=WIKTIONARY_NAME)]
-    cards = [card(template, "bank", "钱", "We sat on the bank.")]
-    verdict = json.dumps({"results": [{"id": 0, "same": False, "fix": "河岸"}]}, ensure_ascii=False)
-    check_meanings(cards, template, FakeDictionary({"bank": bank}, everything=True), FakeLLM([choices((0, 1)), verdict]), "中文")
-    assert not cards[0].selected and cards[0].data["meaning"] == "河岸"
+@pytest.mark.parametrize("language,guess", [("韩语", "연루하다"), ("中文", "牵连")])
+def test_ai_translated_meaning_cannot_approve_itself(template, language, guess):
+    postpone = Entry("", "postpone", 0, "verb", [Sense(1, "To delay an event.")], source=WIKTIONARY_NAME)
+    candidate = card(template, "postpone", guess, "The event was postponed.")
+    llm = FakeLLM([choices((0, 1)), json.dumps({"results": [{"id": 0, "same": True}]})])
+    check_meanings([candidate], template, FakeDictionary({"postpone": [postpone]}, everything=True), llm, language)
+    assert not candidate.selected and not llm.calls and candidate.data["meaning"] == guess
 
 
 def test_only_real_character_errors_count_as_ocr_typos():
@@ -349,14 +402,14 @@ def test_word_without_a_sentence_is_verified_when_the_meaning_is_a_real_sense(te
     near = {"가깝다": [Entry("1", "가깝다", 0, "형용사", [Sense(1, "거리가 짧다.", "近"), Sense(2, "친하다.", "亲近，密切")])]}
     hit, miss = card(template, "가깝다", "近"), card(template, "가깝다", "手机")
     llm = FakeLLM([choices((0, 0))])
-    assert check_meanings([hit, miss], template, FakeDictionary(near), llm) == {"verified": 1, "corrected": 1}
-    assert hit.selected and miss.selected and miss.data["meaning"] == "近" and len(llm.calls) == 1
+    assert check_meanings([hit, miss], template, FakeDictionary(near), llm) == {"verified": 1, "unmatched": 1}
+    assert hit.selected and not miss.selected and miss.data["meaning"] == "手机" and not llm.calls
 
 
 def test_bad_ocr_page_holds_accidental_hits(template):
     """整页一半以上词典查不到时，同页撞上真词的卡也取消勾选并标为疑似 OCR 错字。"""
     bad_page = [card(template, "오타단어", "假词"), card(template, "잘못됨", "错词"),
-                card(template, "학교", "学校"), card(template, "배", "手机")]
+                card(template, "학교", "学校"), card(template, "배", "梨")]
     good_page = [replace(card(template, "없는말", "假词"), page_label="2"),
                  replace(card(template, "학교", "学校"), page_label="2"),
                  replace(card(template, "사과", "苹果"), page_label="2")]
@@ -385,30 +438,27 @@ def test_all_bracketed_gloss_keeps_inner_text(template):
     remember, sincere = card(template, "기억하다", "(To remember)"), card(template, "성실하다", "(To be sincere)")
     stats = check_meanings([remember, sincere], template, FakeDictionary(words, everything=True),
                            FakeLLM([choices((0, 0))]), "英语")
-    assert stats == {"verified": 1, "corrected": 1}
+    assert stats == {"verified": 1, "unmatched": 1}
     assert remember.selected and remember.data["meaning"] == "(To remember)"
-    assert sincere.context["dict_check"]["status"] == "corrected" and sincere.data["meaning"] == "conscientious"
+    assert not sincere.selected and sincere.data["meaning"] == "(To be sincere)"
     assert matches("（记住）", Sense(1, "", "记住"))
 
 
-def test_word_without_sentence_keeps_synonymous_meaning_verified(template):
-    """没有原句但释义是近义写法（如 진지하다 vs 성실한）：选出对应义项后保持原释义并标 verified。"""
+def test_unconfirmed_synonym_is_preserved_as_a_draft(template):
     words = {"认真": [Entry("1", "认真", 0, "형용사", [Sense(1, "성실한", "성실한")], source=KOWIKT_NAME)]}
     cards = [card(template, "认真", "진지하다")]
     llm = FakeLLM([choices((0, 1))])
     stats = check_meanings(cards, template, FakeDictionary(words, everything=True), llm, "韩语")
-    assert stats == {"verified": 1} and cards[0].selected
-    assert cards[0].data["meaning"] == "진지하다"
-    assert '"meaning": "진지하다"' in llm.calls[0][1]["content"]
+    assert stats == {"unmatched": 1} and not cards[0].selected
+    assert cards[0].data["meaning"] == "진지하다" and not llm.calls
 
 
-def test_word_without_sentence_corrects_wrong_meaning(template):
-    """没有原句且释义写错（如 generous 写成「吝啬的」）：模型选 0 后换成词典第一义项并标 corrected。"""
+def test_no_matching_sense_preserves_original_for_review(template):
+    """没有原句又没有匹配的义项时，不猜第一项。"""
     words = {"generous": [Entry("1", "generous", 0, "adj.", [Sense(1, "a. 慷慨的, 大方的", "慷慨的, 大方的")],
                                 source=ECDICT_NAME)]}
     cards = [card(template, "generous", "吝啬的")]
     llm = FakeLLM([choices((0, 0))])
     stats = check_meanings(cards, template, FakeDictionary(words, everything=True), llm, "中文")
-    assert stats == {"corrected": 1} and cards[0].selected
-    assert cards[0].data["meaning"] == "慷慨的, 大方的"
-    assert cards[0].context["dict_check"]["original"] == "吝啬的"
+    assert stats == {"unmatched": 1} and not cards[0].selected
+    assert cards[0].data["meaning"] == "吝啬的"

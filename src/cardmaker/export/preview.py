@@ -18,7 +18,7 @@ def cards_payload(result: RunResult) -> dict:
         "template": result.template_id,
         "params": result.params,
         "cards": [{"page": c.page_label, "chapter": c.chapter, "grounding": c.grounding,
-                   "fields": c.fields, "data": c.data} for c in result.cards],
+                   "fields": c.fields, "data": c.data} for c in result.cards if c.selected],
     }
 
 

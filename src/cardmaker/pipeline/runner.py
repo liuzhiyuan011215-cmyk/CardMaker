@@ -26,7 +26,7 @@ from ..storage import (CANCELLED, DONE, FAILED, INCOMPLETE, OK, PENDING, RUNNING
                        TaskStore)
 from ..templates.loader import OutputError, Template, load_template
 from .chunking import Chunk, make_chunks
-from .meaning_check import check_meanings,settle_examples
+from .meaning_check import HELD, UNCHECKED, check_meanings, settle_examples
 from .postprocess import add_mcq_options, check_grounding, dedup_key
 from .result import Card, ChunkOutcome, RunResult
 
@@ -109,6 +109,10 @@ def generate_chunk(llm: ChatModel, template: Template, chunk: Chunk, variables: 
             continue
         if errors:
             log.info("第 %s 页有 %d 条不合格，已丢弃：%s", chunk.page_label, len(errors), "；".join(errors))
+        for name, field in template.fields.items():
+            if field.later or (field.when and not variables.get(field.when)):
+                for item in items:
+                    item.pop(name, None)
         outcome.status, outcome.error = OK, ""
         outcome.raw_items, outcome.invalid = len(items) + len(errors), len(errors)
         limit = int(variables.get("max_per_page") or 0)  # 这条限制写在提示词里，模型不一定遵守
@@ -130,13 +134,17 @@ def build_cards(template: Template, title: str, records: list[ChunkRecord],
         chunk = rec.chunk
         context = {"source": format_source(title, chunk.chapter, chunk.page_label), "book_title": title,
                    "chapter": chunk.chapter, "page_label": chunk.page_label}
-        for item in rec.items:
+        for index, item in enumerate(rec.items):
             # 跨页的句子可能包含上一页末尾，所以校验范围是「上下文 + 本页」
             grounding = check_grounding(item, template.grounded, f"{chunk.context}\n{chunk.text}",
                                         template.cloze_grounded)
             if grounding is None:
                 dropped["原文中找不到"] += 1
                 continue
+            if template.id == "vocab_book" and item["word"].isascii():
+                if not re.search(r"(?<![a-z])" + re.escape(item["word"]) + r"(?![a-z])", chunk.text, re.I):
+                    grounding = "approx"  # art 不能仅凭 cart 里的连续字母通过
+            key = f"{rec.seq}:{index}"
             if template.dedup_key:
                 key = dedup_key(item, template.dedup_key)
                 if key in seen:
@@ -150,7 +158,7 @@ def build_cards(template: Template, title: str, records: list[ChunkRecord],
             if template.is_mcq:
                 item = add_mcq_options(item)
             cards.append(Card(template.render_card_fields(item, context), item, chunk.page_label, chunk.chapter,
-                              grounding, context=dict(context)))
+                              grounding, context={**context, "origin_key": key}))
     invalid = sum(r.invalid for r in records if r.status == OK)
     if invalid:
         dropped["格式不合格"] += invalid
@@ -162,12 +170,10 @@ def make_result(task: TaskInfo, template: Template, records: list[ChunkRecord], 
     result = RunResult(Path(task.input_path), task.template_id, template.name, task.params, task.book_title,
                        pages_selected=task.pages_selected, cards=cards, dropped=dropped, elapsed=task.elapsed,
                        stopped_early=stopped_early, cancelled=task.status == CANCELLED, task_id=task.id,
-                       options=task.options, check_usage=task.check_usage)
+                       options=task.options, usage=task.usage, check_usage=task.check_usage)
     for rec in records:
-        result.usage.add(rec.usage)
         result.chunks.append(ChunkOutcome(rec.chunk.page_label, rec.status, rec.attempts, rec.raw_items,
                                           rec.invalid, error=rec.error or rec.chunk.skip_reason, usage=rec.usage))
-    result.usage.add(task.check_usage)
     return result
 
 
@@ -175,17 +181,34 @@ def make_result(task: TaskInfo, template: Template, records: list[ChunkRecord], 
 def prepare_task(store: TaskStore, input_path: Path, template: Template, params: dict, options: GenerateOptions,
                  progress: ProgressFn | None = None, cancel: threading.Event | None = None,
                  llm: ChatModel | None = None) -> int:
-    """提取文字、分块，存成一个新任务（此时还没调用模型）。提取阶段被取消会抛出 Cancelled。"""
+    """提取文字、分块，存成一个新任务。API OCR 的用量随任务保存，续传时不重复计入。"""
     start = time.monotonic()
     params = template.resolve_params(params)
     ocr_engine = ApiOCR(llm) if options.use_api_ocr and llm is not None else None
     doc = load_document(input_path, options, progress or (lambda event: None), cancel, ocr_engine)
     title = options.book_title or doc.title
     chunks = make_chunks(doc, min_chars=0 if options.source == "notes" else options.min_chars)
-    task_id = store.create_task(input_path, title, template.id, params, dataclasses.asdict(options), len(doc.pages),
-                                chunks)
+    saved_options = dataclasses.asdict(options)
+    if ocr_engine is not None and ocr_engine.usage.calls:
+        saved_options["ocr_usage"] = dataclasses.asdict(ocr_engine.usage)
+    task_id = store.create_task(input_path, title, template.id, params, saved_options, len(doc.pages), chunks)
     store.set_task_status(task_id, RUNNING, elapsed_delta=time.monotonic() - start)
     return task_id
+
+
+def _saved_cards(store: TaskStore, task_id: int, template: Template) -> list[Card]:
+    cards = store.load_cards(task_id)
+    spec = template.spec.output.dictionary
+    if spec:
+        for card in cards:
+            proof = card.context.get("dict_check", {})
+            if proof.get("status") in HELD and not card.selected:
+                continue
+            pair = [card.data.get(spec.word), card.data.get(spec.meaning)]
+            if proof.get("pair") != pair and card.context.get("confirmed_pair") != pair:
+                card.selected = False
+                card.context["dict_check"] = {"status": UNCHECKED, "note": "没有经过词典核对，已取消勾选，请确认"}
+    return cards
 
 
 def process_task(store: TaskStore, task_id: int, template: Template, llm: ChatModel,
@@ -210,14 +233,30 @@ def process_task(store: TaskStore, task_id: int, template: Template, llm: ChatMo
         return {**task.params, "text": c.text, "context": c.context, "page_label": c.page_label,
                 "chapter": c.chapter, "book_title": task.book_title}
 
+    # 进度只累加本页的合格词条。最终卡片仍按原书顺序重建，避免每完成一页都重绘前面所有页。
+    page_keys = {}
+    seen = set()
+
+    def count_page(rec):
+        page = build_cards(template, task.book_title, [rec], options.max_cards)[0]
+        page_keys[rec.seq] = {card.context["origin_key"] for card in page}
+        seen.update(page_keys[rec.seq])
+
+    for rec in records:
+        if rec.status == OK:
+            count_page(rec)
+
     def enough_cards() -> bool:
-        """书中顺序连续完成的前缀已经凑够最大卡片数时，后面的页不可能再进入结果，可以停了。"""
-        prefix = []
+        if len(seen) < options.max_cards:
+            return False
+        prefix = set()
         for rec in records:
             if rec.seq in remaining:
                 break
-            prefix.append(rec)
-        return len(build_cards(template, task.book_title, prefix, options.max_cards)[0]) >= options.max_cards
+            prefix.update(page_keys.get(rec.seq, ()))
+            if len(prefix) >= options.max_cards:
+                return True
+        return False
 
     stop, fatal, done = "", None, 0
     queue = iter(todo)
@@ -250,7 +289,8 @@ def process_task(store: TaskStore, task_id: int, template: Template, llm: ChatMo
                 store.save_chunk(task_id, rec)  # 断点：这一页的结果已经落盘
                 remaining.discard(rec.seq)
                 done += 1
-                cards_now = len(build_cards(template, task.book_title, records, options.max_cards)[0])
+                count_page(rec)
+                cards_now = min(len(seen), options.max_cards) if options.max_cards else len(seen)
                 message = (f"第 {rec.chunk.page_label} 页：模型给出 {rec.raw_items} 条（{outcome.usage.prompt_tokens}"
                            f"+{outcome.usage.completion_tokens} token）" if rec.status == OK else
                            f"第 {rec.chunk.page_label} 页失败（已尝试 {outcome.attempts} 次）：{rec.error}")
@@ -267,14 +307,44 @@ def process_task(store: TaskStore, task_id: int, template: Template, llm: ChatMo
                 rec.status, rec.chunk.skip_reason = SKIPPED, "已达到最大卡片数"
                 store.save_chunk(task_id, rec)
     cards, dropped, stopped_early = build_cards(template, task.book_title, records, options.max_cards)
-    if cards and stop not in ("cancel", "fatal"):
+    # 续传时重新按书中顺序合并。按生成时的键匹配，手改过单词也能找到原卡。
+    saved = _saved_cards(store, task_id, template)
+    previous = {c.context.get("origin_key", dedup_key(c.data, template.dedup_key)): c for c in saved}
+    old_keys = set(task.options.get("generated_keys", []))
+    generated_keys = [c.context["origin_key"] for c in cards]
+    fresh = []
+    merged = []
+    for card in cards:
+        key = card.context["origin_key"]
+        old = previous.pop(key, None)
+        if old is None and key in old_keys:
+            continue  # 上次已生成，后来被用户删除
+        if old is not None and (not old.context.get("awaiting_check") or old.context.get("reviewed") or old.anki_status):
+            merged.append(old)
+        else:
+            fresh.append(card)
+            merged.append(card)
+    # 补齐前页后可能触及张数上限，不能让已保存的卡被挤掉。
+    merged.extend(previous.values())
+    if options.max_cards and len(merged) > options.max_cards:
+        excess = len(merged) - options.max_cards
+        omitted = {id(c) for c in fresh[-excess:]}
+        merged = [c for c in merged if id(c) not in omitted]
+        fresh = fresh[:-excess]
+    cards = merged
+    if fresh and stop not in ("cancel", "fatal"):
         check_usage = Usage()
         language = task.params.get("meaning_language", "中文")
-        if dictionary is not None:
-            check_meanings(cards, template, dictionary, llm, language, say, cancel, usage=check_usage)
-        settle_examples(cards, template, dictionary, llm, language, task.params, say, cancel, usage=check_usage)
+        check_meanings(fresh, template, dictionary, llm, language, say, cancel, usage=check_usage)
+        settle_examples(fresh, template, dictionary, llm, language, task.params, say, cancel, usage=check_usage)
         store.add_check_usage(task_id, check_usage)
-    store.save_cards(task_id, cards)
+    elif fresh:
+        for card in fresh:
+            card.context["awaiting_check"] = True
+            if template.spec.output.dictionary:
+                card.selected = False
+                card.context["dict_check"] = {"status": UNCHECKED, "note": "没有经过词典核对，已取消勾选，请确认"}
+    store.save_cards(task_id, cards, generated_keys=sorted(old_keys.union(generated_keys)))
     unfinished = any(r.status in (PENDING, FAILED) for r in records)
     status = CANCELLED if stop == "cancel" else INCOMPLETE if unfinished else DONE
     store.set_task_status(task_id, status, time.monotonic() - start, str(fatal or ""))
@@ -316,7 +386,7 @@ def load_result(store: TaskStore, task_id: int) -> tuple[RunResult, Template]:
     records = store.load_chunks(task_id)
     options = GenerateOptions.from_dict(task.options)
     _, dropped, stopped_early = build_cards(template, task.book_title, records, options.max_cards)
-    cards = store.load_cards(task_id)
+    cards = _saved_cards(store, task_id, template)
     for card in cards:  # 2026-10-07 以前的卡片，例句标签前带 emoji（「🤖 AI 例句」），统一成现在的纯文字
         if card.fields.get("ExampleLabel"):
             card.fields["ExampleLabel"] = OLD_LABEL.sub("", card.fields["ExampleLabel"])

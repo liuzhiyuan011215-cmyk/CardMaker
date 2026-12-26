@@ -21,6 +21,7 @@ class Usage:
     completion_tokens: int = 0
     cached_tokens: int = 0  # 命中服务端缓存的输入 token（部分平台单价更低）
     calls: int = 0
+    decision_tokens: int = 0  # 已计入 prompt_tokens，单独列出以免按生成模型计价
 
     @property
     def total_tokens(self) -> int:
@@ -31,6 +32,7 @@ class Usage:
         self.completion_tokens += other.completion_tokens
         self.cached_tokens += other.cached_tokens
         self.calls += other.calls
+        self.decision_tokens += other.decision_tokens
 
 
 class FatalLLMError(RuntimeError):
@@ -76,9 +78,13 @@ class LLMClient:
     @classmethod
     def from_settings(cls, settings: LLMSettings) -> "LLMClient":
         # 重试策略由生成流程统一控制（指数退避，最多 3 次），SDK 自己不再重试，避免重试次数叠加
-        return cls(settings.base_url, settings.api_key, settings.model, json_mode=settings.json_mode,
-                   temperature=settings.temperature, timeout=settings.timeout,
-                   extra_body=settings.extra_body, max_retries=0)
+        client = cls(settings.base_url, settings.api_key, settings.model, json_mode=settings.json_mode,
+                     temperature=settings.temperature, timeout=settings.timeout,
+                     extra_body=settings.extra_body, max_retries=0)
+        if settings.use_decision and settings.official_gemini and settings.api_key:
+            from .decisions import GeminiDecisions
+            client.decisions = GeminiDecisions(settings.api_key, settings.timeout)
+        return client
 
     def chat(self, messages: list[dict]) -> tuple[str, Usage]:
         kwargs: dict = {"model": self.model, "messages": messages, "temperature": self.temperature}

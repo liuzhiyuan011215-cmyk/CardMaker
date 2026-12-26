@@ -65,12 +65,18 @@ class LLMSettings(BaseModel):
     model: str = LLM_PRESETS["dashscope"]["model"]
     api_key: str = ""
     json_mode: bool = True
+    use_decision: bool = False
     temperature: float = 0.3
     timeout: float = 120
     extra_body: dict = Field(default_factory=lambda: dict(LLM_PRESETS["dashscope"]["extra_body"]))
     # 每百万 token 单价（元），在「设置」里填；0 表示不算费用，只显示 token
     price_input_per_m: float = 0.0
     price_output_per_m: float = 0.0
+
+    @property
+    def official_gemini(self) -> bool:
+        return (self.provider == "gemini"
+                and self.base_url.rstrip("/") == LLM_PRESETS["gemini"]["base_url"].rstrip("/"))
 
     @property
     def ready(self) -> bool:
@@ -84,6 +90,9 @@ class LLMSettings(BaseModel):
 
     def apply_preset(self, name: str) -> None:
         preset = LLM_PRESETS[name]
+        if name != self.provider or self.base_url.rstrip("/") != preset["base_url"].rstrip("/"):
+            self.api_key = ""
+            self.use_decision = False
         self.provider = name
         self.base_url = preset["base_url"]
         self.model = preset["model"]
@@ -126,6 +135,15 @@ class Settings(BaseModel):
     anki_url: str = "http://127.0.0.1:8765"
     default_deck: str = "CardMaker"
     ui_language: str = ""  # 界面语言 zh / ko / en；空 = 跟随系统
+
+    @property
+    def voice_key(self) -> str:
+        if self.tts.api_key:
+            return self.tts.api_key
+        if (self.llm.provider == "dashscope"
+                and self.llm.base_url.rstrip("/") == LLM_PRESETS["dashscope"]["base_url"]):
+            return self.llm.api_key
+        return ""
 
 
 def app_home() -> Path:

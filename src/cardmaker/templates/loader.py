@@ -56,7 +56,7 @@ class DictionarySpec(BaseModel):
     """单词卡用词典核对释义（pipeline/meaning_check.py）：分别是单词、释义、原句、类型字段。"""
     word: str = "word"
     meaning: str = "meaning"
-    sentence: str = ""  # 判断多义词用的是哪个义项时要看原句
+    sentence: str = ""  # 阅读卡仅检查该词是否出现在原句中
     kind: str = ""  # 值为 phrase 的条目（短语、句型）词典里查不到时不当作错字
     example: str = ""  # 释义定下来之后才填的例句字段
     example_translation: str = ""

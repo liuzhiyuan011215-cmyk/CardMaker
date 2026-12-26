@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image
 
 from .base import OcrLine
-from .rapid_fusion import RapidFusionOCR, join_segments, order_boxes
+from .rapid_fusion import RapidFusionOCR, join_segments, order_boxes, rapid_params
 
 REPO = "atonlee/Qota-OCR"
 REVISION = "b3e644a61b307b55d82839016576cbee03670d58"  # 固定版本：结果可复现，也不会被换掉
@@ -32,7 +32,7 @@ class QotaOCR(RapidFusionOCR):
         config = hf_hub_download(REPO, "preprocessor_config.json", revision=REVISION)
         self._chars = json.loads(Path(config).read_text(encoding="utf-8"))["character_list"]
         self._session = ort.InferenceSession(model)
-        self._detector = RapidOCR(params={"Global.log_level": "warning"})
+        self._detector = RapidOCR(params=rapid_params())
 
     def recognize(self, image: np.ndarray) -> list[OcrLine]:
         lines = []

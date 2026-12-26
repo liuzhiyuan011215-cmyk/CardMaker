@@ -138,6 +138,20 @@ def test_make_tts_uses_system_voice_without_key():
     assert isinstance(make_tts(settings), SystemTTS)
 
 
+@pytest.mark.parametrize("provider", ["openai", "gemini", "claude", "deepseek", "dashscope"])
+def test_cloud_voice_never_borrows_another_providers_key(provider):
+    settings = Settings()
+    settings.llm.apply_preset(provider)
+    if provider == "dashscope":
+        settings.llm.base_url = "https://other.invalid/v1"
+    settings.llm.api_key = "model-placeholder"
+    assert isinstance(make_tts(settings), SystemTTS)
+    with pytest.raises(TTSError):
+        DashScopeTTS.from_settings(settings)
+    settings.tts.api_key = "voice-placeholder"
+    assert make_tts(settings).api_key == "voice-placeholder"
+
+
 def test_local_qwen_tts_loads_the_model_once_and_writes_wav(tmp_path):
     loads, calls = [], []
 

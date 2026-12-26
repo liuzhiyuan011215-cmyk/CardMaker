@@ -127,7 +127,7 @@ def extract_pdf(path: Path, pages: list[int] | None = None, ocr_mode: str = "aut
                 method, text = METHOD_BLANK, ""  # 没字也没图，真的是空白页
             elif need_ocr:
                 if ocr_engine is None:
-                    say(ProgressEvent(EXTRACT, n - 1, len(wanted), "正在加载文字识别模型（首次使用会自动下载，约 30MB）…"))
+                    say(ProgressEvent(EXTRACT, n - 1, len(wanted), "正在加载文字识别模型（首次使用会按需下载）…"))
                     ocr_engine = create_ocr_engine(ocr_langs)
                 say(ProgressEvent(EXTRACT, n - 1, len(wanted), f"第 {label} 页是扫描页，正在识别文字…"))
                 image = render_page(page, dpi)

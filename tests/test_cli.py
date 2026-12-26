@@ -40,10 +40,28 @@ def test_clean_pasted_key(raw, expected_key, has_note):
     assert key == expected_key and bool(note) == has_note
 
 
+def test_show_masks_voice_and_dictionary_keys(capsys):
+    from cardmaker.config import save_settings
+
+    settings = load_settings()
+    settings.tts.api_key = "voice-placeholder"
+    settings.dictionary.krdict_key = "dictionary-placeholder"
+    save_settings(settings)
+    cli.main(["config", "show"])
+    out = capsys.readouterr().out
+    assert settings.tts.api_key not in out and settings.dictionary.krdict_key not in out
+
+
 def test_preset_switch():
+    from cardmaker.config import save_settings
+
+    current = load_settings()
+    current.llm.api_key = "old-placeholder"
+    save_settings(current)
     assert cli.main(["config", "preset", "deepseek"]) == 0
     settings = load_settings()
     assert settings.llm.base_url == "https://api.deepseek.com" and settings.llm.extra_body == {}
+    assert not settings.llm.api_key
 
 
 def test_generate_without_key_explains(capsys, tmp_path):

@@ -142,7 +142,7 @@ class DashScopeTTS(CachedTTS):
     @classmethod
     def from_settings(cls, settings: Settings) -> "DashScopeTTS":
         tts = settings.tts
-        return cls(tts.api_key or settings.llm.api_key, tts.model, tts.voices, tts.format)
+        return cls(settings.voice_key, tts.model, tts.voices, tts.format)
 
     def _synthesize(self, text: str, voice: str) -> bytes:
         body = {"model": self.model, "input": {"text": text, "voice": voice, "format": self.fmt, "sample_rate": 24000}}
@@ -244,7 +244,7 @@ def make_tts(settings: Settings) -> CachedTTS:
     """按设置选发音方式；选了百炼但没有 Key（例如只用本地模型）时，用系统自带语音。"""
     if settings.tts.engine == "qwen_local":
         return QwenLocalTTS()
-    if settings.tts.engine == "system" or not (settings.tts.api_key or settings.llm.api_key):
+    if settings.tts.engine == "system" or not settings.voice_key:
         return SystemTTS()
     return DashScopeTTS.from_settings(settings)
 

@@ -106,6 +106,7 @@ class MainWindow(QMainWindow):
             self.go(1)
 
     def restart(self) -> None:
+        self.review_page.save()
         self.source_page.clear_file()
         self.refresh_resume_banner()
         self.go(0)
@@ -128,6 +129,7 @@ class MainWindow(QMainWindow):
         if self.is_generating():
             QMessageBox.information(self, tr("历史记录"), tr("正在生成卡片，完成后再看历史记录吧。"))
             return
+        self.review_page.save()
         dialog = HistoryDialog(self, self.store)
         dialog.open_requested.connect(self.open_task)
         dialog.resume_requested.connect(self.resume)

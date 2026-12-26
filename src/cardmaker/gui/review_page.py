@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, QTimer, QUrl, Signal
@@ -43,6 +44,8 @@ def check_tooltip(check: dict) -> str:
         lines.append(f"原来的释义：{check['original']}")
     if check.get("note"):
         lines.append(check["note"])
+    if "confidence" in check:
+        lines.append(f"Gemini Decision 2 · {check['confidence']:.1%}")
     return "\n".join(lines)
 
 
@@ -72,8 +75,10 @@ class CardTableModel(QAbstractTableModel):
         self.cards = cards
         self.template = template
         # 只显示至少一张卡片有内容的字段（比如没勾「AI 例句」就不显示那一列）
+        spec = template.spec.output.dictionary
+        editable = (spec.word, spec.meaning) if spec else ()
         self.columns = [name for name in template.fields
-                        if name not in HIDDEN_FIELDS and any(c.data.get(name) for c in cards)]
+                        if name not in HIDDEN_FIELDS and (name in editable or any(c.data.get(name) for c in cards))]
         self.show_status = any(c.anki_status for c in cards)
         self.show_dict = any(check_status(c) for c in cards)
 
@@ -149,17 +154,36 @@ class CardTableModel(QAbstractTableModel):
             return False
         card = self.cards[index.row()]
         if index.column() == 0 and role == Qt.ItemDataRole.CheckStateRole:
-            card.selected = Qt.CheckState(value) == Qt.CheckState.Checked
+            spec = self.template.spec.output.dictionary
+            checked = Qt.CheckState(value) == Qt.CheckState.Checked
+            if checked and spec and not (card.data.get(spec.word) and card.data.get(spec.meaning)):
+                return False
+            card.selected = checked
+            card.context["reviewed"] = True
+            if spec and card.selected:
+                card.context["confirmed_pair"] = [card.data.get(spec.word), card.data.get(spec.meaning)]
         elif (index.column() > 0 and not self.is_status_column(index.column())
               and not self.is_dict_column(index.column()) and role == Qt.ItemDataRole.EditRole):
             name = self.field_at(index.column())
+            previous = card.data.get(name)
             if self.template.fields[name].type == "list":
                 card.data[name] = [part.strip() for part in str(value).replace(";", "；").split("；") if part.strip()]
             else:
                 card.data[name] = str(value).strip()
+            if card.data[name] == previous:
+                return True
+            card.context["reviewed"] = True
+            card.anki_status = ""
+            spec = self.template.spec.output.dictionary
+            if spec:
+                card.selected = False
+                card.context.pop("confirmed_pair", None)
+                card.context["dict_check"] = {"status": UNCHECKED, "note": "内容已修改，请重新核对后勾选"}
             if self.template.is_mcq:  # 选择题：正确答案或干扰项改了，重新排 A–D
                 card.data = add_mcq_options(card.data)
             card.fields = self.template.render_card_fields(card.data, card.context)
+            self.dataChanged.emit(self.index(index.row(), 0), self.index(index.row(), self.columnCount() - 1), [])
+            return True
         else:
             return False
         self.dataChanged.emit(index, index, [role])
@@ -181,9 +205,13 @@ class CardTableModel(QAbstractTableModel):
             del self.cards[row]
             self.endRemoveRows()
 
-    def set_all_selected(self, selected: bool) -> None:
-        for card in self.cards:
+    def set_all_selected(self, selected: bool, rows: list[int] | None = None) -> None:
+        for row in range(len(self.cards)) if rows is None else rows:
+            card = self.cards[row]
+            if selected and pending_cards([card]):
+                continue
             card.selected = selected
+            card.context["reviewed"] = True
         if self.cards:
             self.dataChanged.emit(self.index(0, 0), self.index(len(self.cards) - 1, 0),
                                   [Qt.ItemDataRole.CheckStateRole])
@@ -255,6 +283,12 @@ def preview_html(card: Card, reverse: bool = False, note_type: str = "vocab") ->
         section(f.get("ExampleLabel") or "例句", f["Example"], f.get("ExampleTranslation", ""))
     parts.append(f"<table width='100%' cellpadding='10' bgcolor='{theme.color('subtle')}'><tr><td>"
                  f"<span style='font-weight:600;'>{tr('单词意思：')}</span>{f['Meaning']}</td></tr></table>")
+    check = card.context.get("dict_check") or {}
+    if check:
+        status = tr(CHECK_LABELS.get(check.get("status"), ""))
+        evidence = escape(tr(check_tooltip(check))).replace("\n", "<br>")
+        parts.append(f"<p style='color:{theme.color('text2')}; font-size:14px;'>"
+                     f"<b>{tr('词典')} · {escape(status)}</b><br>{evidence}</p>")
     if f.get("Source"):
         parts.append(f"<p style='color:{theme.color('text3')}; font-size:12px;'>{f['Source']}</p>")
     return "".join(parts)
@@ -288,7 +322,7 @@ class CardProxy(QSortFilterProxyModel):
 
     def show_pending_only(self, on: bool) -> None:
         self.pending_only = on
-        self.invalidateFilter()
+        self.invalidate()
 
     def filterAcceptsRow(self, row, parent):
         source = self.sourceModel()
@@ -409,6 +443,8 @@ class ReviewPage(QWidget):
 
     # ------------------------------------------------------------------
     def set_result(self, result: RunResult, template: Template, store: TaskStore | None = None) -> None:
+        if self._save_timer.isActive():
+            self.save()
         self.result, self.template, self.store = result, template, store
         self.direction_tabs.setVisible(template.note_type == "vocab")  # 「外语→释义 / 释义→外语」只对单词卡有意义
         self.model = CardTableModel(result.cards, template, self)
@@ -430,6 +466,8 @@ class ReviewPage(QWidget):
                  + (f" · 已自动过滤：{dropped}" if dropped else "")]
         if result.cards:
             lines.append(cost_line(result))
+        if u.decision_tokens:
+            lines.append(f"Gemini Decision 2：{u.decision_tokens:,} token，费用另计")
         self.summary.setText("\n".join(tr(line) for line in lines))
         self._update_count()
         if result.cards:
@@ -437,6 +475,7 @@ class ReviewPage(QWidget):
         self._update_preview()
 
     def save(self) -> None:
+        self._save_timer.stop()
         if self.store and self.result and self.result.task_id is not None:
             self.store.save_cards(self.result.task_id, self.result.cards)
 
@@ -479,7 +518,9 @@ class ReviewPage(QWidget):
             self.count_label.setText(tr(f"已勾选 {selected} / {len(self.model.cards)} 张"))
             self.export_button.setEnabled(selected > 0)
             self.anki_button.setEnabled(selected > 0)
-            pending = len(pending_cards(self.model.cards))
+            held = pending_cards(self.model.cards)
+            pending = len(held)
+            self.recheck_button.setEnabled(any(not c.context["dict_check"].get("manual_only") for c in held))
             self.pending_bar.setVisible(pending > 0)
             self.pending_label.setText(tr(f"有 {pending} 张没有核实，不会进 Anki。请选择处理方式："))
             if not pending:
@@ -493,7 +534,7 @@ class ReviewPage(QWidget):
         """只把待确认的卡所在的页交给大模型，再过一遍词典；通过的才勾选。"""
         if not self.model or not self.result:
             return
-        count = len(pending_cards(self.model.cards))
+        count = sum(not c.context["dict_check"].get("manual_only") for c in pending_cards(self.model.cards))
         answer = QMessageBox.question(self, tr("大模型重新识别"),
                                       tr(f"只重新识别这 {count} 张卡所在的页，会用掉一些 token。继续吗？"))
         if answer != QMessageBox.StandardButton.Yes:
@@ -526,7 +567,7 @@ class ReviewPage(QWidget):
         if self.store and self.result.task_id:
             self.store.add_check_usage(self.result.task_id, usage)
         self.model.refresh_status()
-        self.proxy.invalidateFilter()
+        self.proxy.invalidate()
         self._update_count()
         self._update_preview()
         self.save()
@@ -563,7 +604,9 @@ class ReviewPage(QWidget):
 
     def _select_all(self, selected: bool) -> None:
         if self.model:
-            self.model.set_all_selected(selected)
+            # 勾选时待确认列表会缩短，先固定当前可见行。
+            rows = [self.proxy.mapToSource(self.proxy.index(i, 0)).row() for i in range(self.proxy.rowCount())]
+            self.model.set_all_selected(selected, rows)
 
     def _delete_rows(self) -> None:
         if not self.model:

@@ -54,6 +54,8 @@ def cmd_config(args) -> int:
     elif args.action == "show":
         data = settings.model_dump()
         data["llm"]["api_key"] = mask_key(settings.llm.api_key)
+        data["tts"]["api_key"] = mask_key(settings.tts.api_key)
+        data["dictionary"]["krdict_key"] = mask_key(settings.dictionary.krdict_key)
         print(json.dumps(data, ensure_ascii=False, indent=2))
         print(f"\n配置文件：{config_path()}")
     elif args.action == "set-key":

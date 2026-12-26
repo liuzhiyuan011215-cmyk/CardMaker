@@ -54,6 +54,20 @@ def test_table_edit_rerenders_card_fields(app, template):
     assert not model.flags(model.index(0, kind_col)) & Qt.ItemFlag.ItemIsEditable
 
 
+def test_editing_a_checked_meaning_requires_fresh_confirmation(app, template):
+    card = make_card(template)
+    card.context["dict_check"] = {"status": "verified", "sense": "旧证据"}
+    card.anki_status = "已导入"
+    model = CardTableModel([card], template)
+    index = model.index(0, model.columns.index("meaning") + 1)
+    model.setData(index, "扩散")
+    assert card.selected and card.anki_status
+    model.setData(index, "收缩")
+    assert not card.selected and not card.anki_status
+    assert card.context["dict_check"]["status"] == "unchecked"
+    assert "旧证据" not in preview_html(card)
+
+
 def test_table_shows_dictionary_check(app, template):
     checked, plain = make_card(template), make_card(template)
     checked.context["dict_check"] = {"status": "corrected", "source": "한국어기초사전", "original": "船",
@@ -63,6 +77,10 @@ def test_table_shows_dictionary_check(app, template):
     assert model.headerData(col, Qt.Orientation.Horizontal) == "词典"
     assert model.data(model.index(0, col)) == "已按词典更正" and model.data(model.index(1, col)) == ""
     assert "原来的释义：船" in model.data(model.index(0, col), Qt.ItemDataRole.ToolTipRole)
+    checked.context["dict_check"]["note"] = "核对说明 <b>示例</b>"
+    preview = preview_html(checked)
+    assert "原来的释义：船" in preview and "한국어기초사전" in preview and "梨" in preview
+    assert "&lt;b&gt;示例&lt;/b&gt;" in preview
     assert not model.flags(model.index(0, col)) & Qt.ItemFlag.ItemIsEditable
     assert CardTableModel([plain], template).columnCount() == col  # 没有核对结果时不显示这一列
 
@@ -84,6 +102,20 @@ def test_review_page_opens_cards_with_dictionary_results(app, template):
     assert header.visualIndex(len(page.model.columns) + 1) == header.visualIndex(meaning) + 1  # 「词典」紧挨「释义」
 
 
+def test_blank_gloss_is_editable_but_cannot_be_exported(app, template):
+    c = make_card(template)
+    c.data["meaning"] = ""
+    c.selected = False
+    c.context["dict_check"] = {"status": "unchecked"}
+    model = CardTableModel([c], template)
+    assert "meaning" in model.columns
+    assert not model.setData(model.index(0, 0), Qt.CheckState.Checked.value, Qt.ItemDataRole.CheckStateRole)
+    assert not c.selected
+    model.setData(model.index(0, model.columns.index("meaning") + 1), "扩散")
+    assert model.setData(model.index(0, 0), Qt.CheckState.Checked.value, Qt.ItemDataRole.CheckStateRole)
+    assert c.selected
+
+
 def test_unverified_cards_are_grouped_for_review(app, template):
     from pathlib import Path
 
@@ -102,6 +134,45 @@ def test_unverified_cards_are_grouped_for_review(app, template):
     page.model.setData(page.model.index(1, 0), Qt.CheckState.Checked.value, Qt.ItemDataRole.CheckStateRole)
     assert page.pending_bar.isHidden() and not page.manual_button.isChecked()  # 用户看过并勾选，就处理完了
     assert page.proxy.rowCount() == 2
+
+
+def test_select_all_cannot_release_unchecked_cards(app, template):
+    held, good = make_card(template), make_card(template)
+    held.context["dict_check"] = {"status": "unmatched"}
+    good.context["dict_check"] = {"status": "verified"}
+    held.selected = good.selected = False
+    model = CardTableModel([held, good], template)
+    model.set_all_selected(True)
+    assert good.selected and not held.selected
+    model.setData(model.index(0, 0), Qt.CheckState.Checked.value, Qt.ItemDataRole.CheckStateRole)
+    assert held.selected
+
+
+def test_bulk_selection_respects_search_and_pending_filters(app, template):
+    from pathlib import Path
+    from PySide6.QtWidgets import QPushButton
+    from cardmaker.gui.review_page import ReviewPage
+    from cardmaker.pipeline.result import RunResult
+
+    visible, hidden, good = [make_card(template) for _ in range(3)]
+    visible.data["meaning"] = "唯一可见"
+    for c in (visible, hidden):
+        c.selected = False
+        c.context["dict_check"] = {"status": "unchecked"}
+    page = ReviewPage()
+    page.set_result(RunResult(Path("书.pdf"), template.id, template.name, {}, "书",
+                              cards=[visible, hidden, good]), template)
+    buttons = {b.text(): b for b in page.findChildren(QPushButton)}
+    page.manual_button.setChecked(True)
+    page.search.setText("唯一可见")
+    assert page.proxy.rowCount() == 1
+    buttons["全选"].click()
+    assert not visible.selected and not hidden.selected and good.selected
+    page.model.setData(page.model.index(0, 0), Qt.CheckState.Checked.value, Qt.ItemDataRole.CheckStateRole)
+    assert visible.selected
+    page.manual_button.setChecked(False)
+    buttons["全不选"].click()
+    assert not visible.selected and not hidden.selected and good.selected
 
 
 def test_table_checkbox_and_delete(app, template):
@@ -161,7 +232,7 @@ def test_wizard_navigation(app, make_pdf):
     assert source.start_button.isEnabled() and "共 3 页" in source.file_detail.text()
     template, params, options = source.collect()
     assert template.id == "vocab_reading"
-    assert params["level"] == "TOPIK 4级" and params["ai_example"] is True and options.pages is None
+    assert params["level"] == "TOPIK 4级" and not params["ai_example"] and options.pages is None
 
     source.page_mode.setCurrentIndex(1)
     source.page_from.setValue(2)
@@ -329,6 +400,41 @@ def test_switching_purpose_does_not_leave_old_card_types(app):
 
 
 # ---------------------------------------------------------------------- 费用统计
+def test_decision_is_opt_in_and_only_uses_the_official_gemini_endpoint(app):
+    from cardmaker.gui.settings_dialog import SettingsDialog
+    from cardmaker.config import load_settings
+
+    dialog = SettingsDialog()
+    assert not dialog.decision.isEnabled() and not dialog.decision.isChecked()
+    dialog.platform.setCurrentIndex(dialog.platform.findData("gemini"))
+    assert dialog.decision.isEnabled() and not dialog.form_llm_settings().use_decision
+    dialog.decision.setChecked(True)
+    dialog.accept()
+    assert load_settings().llm.use_decision
+    reopened = SettingsDialog()
+    assert reopened.decision.isChecked()
+    reopened.url.setText("https://other.invalid/v1")
+    assert not reopened.decision.isEnabled() and not reopened.form_llm_settings().use_decision
+
+
+def test_switching_provider_or_url_requires_a_new_key(app):
+    from cardmaker.config import Settings, save_settings
+    from cardmaker.gui.settings_dialog import SettingsDialog
+
+    settings = Settings()
+    settings.llm.api_key = "old-placeholder"
+    save_settings(settings)
+    dialog = SettingsDialog()
+    assert dialog.form_llm_settings().api_key == "old-placeholder"
+    dialog.url.setText("https://other.invalid/v1")
+    assert not dialog.form_llm_settings().ready
+    dialog.key.setText("typed-placeholder")
+    dialog.platform.setCurrentIndex(dialog.platform.findData("openai"))
+    assert not dialog.form_llm_settings().ready
+    dialog.key.setText("new-placeholder")
+    assert dialog.form_llm_settings().api_key == "new-placeholder"
+
+
 def test_settings_dialog_saves_prices(app):
     from cardmaker.config import load_settings
     from cardmaker.gui.settings_dialog import SettingsDialog

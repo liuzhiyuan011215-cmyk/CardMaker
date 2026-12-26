@@ -1,7 +1,7 @@
 """「待确认」的卡再识别一次：只处理这些卡所在的页，不重跑整本书，省钱。
 
 大模型能看前后文，比 OCR 更容易认出错字，但它读出来的结果不直接算数：
-必须和原来的字足够接近（不许换成别的词），而且还要再过一遍词典，词典确认了才勾选。
+重新识别改变词条或例句时，只提供修改建议，用户确认后才勾选。
 短语、句型不是认错字的问题，只再查一次词典，查不到的留给用户自己看。
 """
 from __future__ import annotations
@@ -17,7 +17,8 @@ import pymupdf
 
 from ..ingest.pdf import METHOD_OCR
 from ..llm.client import ChatModel, FatalLLMError, Usage, parse_json_object
-from .meaning_check import CORRECTED, VERIFIED, _Metered, check_meanings, check_status, pending_cards, settle_examples
+from .meaning_check import (CORRECTED, OCR_SUSPECT, VERIFIED, _Metered, check_meanings, check_status,
+                            manual_review, pending_cards, settle_examples)
 from .result import Card
 
 log = logging.getLogger(__name__)
@@ -75,7 +76,7 @@ def recheck_cards(cards: list[Card], template, records, input_path: Path, llm: C
                   meaning_language: str = "中文", params: dict | None = None, usage: Usage | None = None) -> int:
     """就地修改卡片，返回这次通过词典核对、重新勾选的张数。没开词典时什么都不做：没法确认就不能放行。"""
     spec = template.spec.output.dictionary
-    todo = pending_cards(cards)
+    todo = [c for c in pending_cards(cards) if not c.context["dict_check"].get("manual_only")]
     if spec is None or dictionary is None or not todo:
         return 0
     pages = {rec.chunk.page_label: rec.chunk for rec in records}
@@ -85,7 +86,7 @@ def recheck_cards(cards: list[Card], template, records, input_path: Path, llm: C
             groups[card.page_label].append(card)
 
     reader = _Metered(llm, usage) if usage is not None else llm
-    fixes: dict[int, str] = {}
+    fixes = {id(c): "词形或原文存疑，请核对" for c in todo if check_status(c) == OCR_SUSPECT}
     for label, group in groups.items():
         chunk = pages[label]
         image = page_image(input_path, label) if chunk.method == METHOD_OCR else None
@@ -107,18 +108,23 @@ def recheck_cards(cards: list[Card], template, records, input_path: Path, llm: C
                     card.data["surface"] = new
                 fixes[id(card)] = f"{old}→{new}"
             sentence = results.get(k, {}).get("sentence", "")
-            if spec.sentence and _close(jobs[k]["sentence"], sentence, MIN_SENTENCE_RATIO):
+            if (spec.sentence and sentence != jobs[k]["sentence"]
+                    and _close(jobs[k]["sentence"], sentence, MIN_SENTENCE_RATIO)):
                 card.data[spec.sentence] = sentence
+                fixes.setdefault(id(card), "词形或原文存疑，请核对")
 
     for card in todo:
         card.data.pop("ocr_suspect", None)
         card.context.pop("dict_check", None)
         card.fields = template.render_card_fields(card.data, card.context)
     check_meanings(todo, template, dictionary, llm, meaning_language, usage=usage)
+    for card in todo:
+        if id(card) in fixes:
+            manual_review(card, f"大模型重新识别：{fixes[id(card)]}")
     passed = [c for c in todo if check_status(c) in (VERIFIED, CORRECTED)]
     settle_examples(passed, template, dictionary, llm, meaning_language, params, usage=usage)
+    passed = [c for c in passed if check_status(c) in (VERIFIED, CORRECTED)]
     for card in passed:
+        card.context.pop("awaiting_check", None)
         card.selected = True
-        if id(card) in fixes:
-            card.context["dict_check"]["note"] = f"大模型重新识别：{fixes[id(card)]}"
     return len(passed)
