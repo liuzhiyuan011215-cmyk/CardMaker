@@ -110,7 +110,7 @@ class SettingsDialog(QDialog):
         form.addRow(tr("英语音色"), self.voice_en)
 
         self.dict_enabled = QCheckBox(tr("用词典核对单词释义，防止 AI 写错意思"))
-        self.dict_enabled.setToolTip(tr("用词典核对单词释义，防止 AI 写错意思（韩语查《韩国语基础词典》，英语、中文查维基词典）"))
+        self.dict_enabled.setToolTip(tr("词典确认任一义项即可。关闭后，单词卡需要逐张确认。"))
         self.dict_enabled.setChecked(self.settings.dictionary.enabled)
         form.addRow(tr("词典核对"), self.dict_enabled)
         self.decision = QCheckBox(tr("用 Gemini Decision 2 选义（仅 Google Gemini，可能另计费）"))

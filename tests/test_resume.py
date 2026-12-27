@@ -127,6 +127,27 @@ def test_cancelled_cards_must_be_checked_before_import(pdf, template, store):
     assert second.cards[0].context["dict_check"]["status"] == "not_found"
 
 
+def test_cancel_during_final_dictionary_check_can_resume_without_regenerating(make_pdf, store):
+    from conftest import FakeLLM
+    from test_meaning_check import FakeDictionary
+
+    cancel = threading.Event()
+    class SlowDictionary(FakeDictionary):
+        def lookup(self, *args):
+            result = super().lookup(*args)
+            cancel.set()
+            return result
+
+    llm = FakeLLM([json.dumps({"items": [{"word": "학교", "meaning": "学校"}]})])
+    first = run_generation(make_pdf(["학교 단어 시험 자료입니다."]), load_template("vocab_book"), {}, llm,
+                           GenerateOptions(min_chars=3), cancel=cancel, store=store, dictionary=SlowDictionary())
+    assert first.cancelled and store.get_task(first.task_id).unfinished
+    assert not first.cards[0].selected
+    second = resume_task(store, first.task_id, llm, dictionary=FakeDictionary())
+    assert len(llm.calls) == 1 and second.cards[0].selected
+    assert not store.get_task(first.task_id).unfinished
+
+
 def test_fatal_error_stops_task_and_can_resume(pdf, template, store):
     bad = PageFakeLLM({"PAGE1": FatalLLMError("API Key 不正确"), "PAGE2": FatalLLMError("API Key 不正确"),
                        "PAGE3": FatalLLMError("API Key 不正确")})
@@ -151,6 +172,21 @@ def test_history_without_dictionary_proof_must_be_reviewed(pdf, template, store)
     loaded, _ = load_result(store, task.task_id)
     assert not loaded.cards[0].selected and loaded.cards[0].context["dict_check"]["status"] == "unchecked"
     assert store.load_cards(task.task_id)[0].selected  # 读取时不回写
+
+
+def test_history_cannot_export_a_different_meaning_than_the_verified_one(pdf, template, store):
+    llm = PageFakeLLM({"PAGE1": reply(("확산되다", S1)), "PAGE2": reply(), "PAGE3": reply()})
+    first = run_generation(pdf, template, {}, llm, GenerateOptions(min_chars=5), store=store)
+    card = first.cards[0]
+    card.data["meaning"] = "扩散"
+    card.fields = template.render_card_fields(card.data, card.context)
+    card.context["dict_check"] = {"status": "verified", "pair": ["확산되다", "扩散"]}
+    card.fields["Meaning"] = "收缩"
+    card.selected = True
+    store.save_cards(first.task_id, [card])
+    loaded, _ = load_result(store, first.task_id)
+    assert not loaded.cards[0].selected and loaded.cards[0].fields["Meaning"] == "扩散"
+    assert store.load_cards(first.task_id)[0].fields["Meaning"] == "收缩"
 
 
 def test_history_keeps_user_edits(pdf, template, store):

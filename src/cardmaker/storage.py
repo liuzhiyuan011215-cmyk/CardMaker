@@ -119,8 +119,8 @@ class TaskInfo:
 
     @property
     def unfinished(self) -> bool:
-        """还有没处理完或失败的页，可以继续。"""
-        return self.chunks_pending + self.chunks_failed > 0
+        """页生成结束后，词典核对或配例句仍可能被取消。"""
+        return self.chunks_pending + self.chunks_failed > 0 or self.status == CANCELLED
 
 
 def status_text(task: TaskInfo) -> str:

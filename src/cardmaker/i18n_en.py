@@ -318,6 +318,8 @@ EN: dict[str, str] = {
     "词典里查不到这个短语，意思没有核对，已取消勾选，请确认": "This phrase isn't in the dictionary, so its meaning wasn't checked. Unchecked; please review",
     "没有经过词典核对，已取消勾选，请确认": "Not checked against the dictionary. Unchecked; please review",
     "未核对": "Not checked",
+    "词典确认任一义项即可。关闭后，单词卡需要逐张确认。": "Any matching dictionary sense is accepted. If disabled, review each card individually.",
+    "生成已取消，请继续生成或手动确认": "Cancelled. Resume generation or review manually.",
     "未经语境确认": "Context not confirmed",
     "词义复核": "Sense check",
     "Gemini Decision 2 置信度不足，请核对原句": "Low confidence from Gemini Decision 2. Review the original sentence.",

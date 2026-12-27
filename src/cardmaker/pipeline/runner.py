@@ -26,7 +26,7 @@ from ..storage import (CANCELLED, DONE, FAILED, INCOMPLETE, OK, PENDING, RUNNING
                        TaskStore)
 from ..templates.loader import OutputError, Template, load_template
 from .chunking import Chunk, make_chunks
-from .meaning_check import HELD, UNCHECKED, check_meanings, settle_examples
+from .meaning_check import CORRECTED, HELD, UNCHECKED, VERIFIED, check_meanings, settle_examples
 from .postprocess import add_mcq_options, check_grounding, dedup_key
 from .result import Card, ChunkOutcome, RunResult
 
@@ -122,7 +122,7 @@ def generate_chunk(llm: ChatModel, template: Template, chunk: Chunk, variables: 
 
 # ---------------------------------------------------------------------- 汇总
 def build_cards(template: Template, title: str, records: list[ChunkRecord],
-                max_cards: int = 0) -> tuple[list[Card], Counter, bool]:
+                max_cards: int = 0, distinguish_caps: bool = True) -> tuple[list[Card], Counter, bool]:
     """按书中顺序把各页的结果变成卡片：原文校验 → 去重（保留首次出现）→ 数量截断。"""
     cards: list[Card] = []
     dropped: Counter = Counter()
@@ -142,11 +142,15 @@ def build_cards(template: Template, title: str, records: list[ChunkRecord],
                 dropped["原文中找不到"] += 1
                 continue
             if template.id == "vocab_book" and item["word"].isascii():
-                if not re.search(r"(?<![a-z])" + re.escape(item["word"]) + r"(?![a-z])", chunk.text, re.I):
+                word = item["word"]
+                pattern = r"(?<![a-z])" + re.escape(word) + r"(?![a-z])"
+                if not any(m[0].isupper() == word.isupper() for m in re.finditer(pattern, chunk.text, re.I)):
                     grounding = "approx"  # art 不能仅凭 cart 里的连续字母通过
             key = f"{rec.seq}:{index}"
             if template.dedup_key:
                 key = dedup_key(item, template.dedup_key)
+                if distinguish_caps and template.dedup_key == "word" and item["word"].isupper():
+                    key = key.upper()
                 if key in seen:
                     dropped["重复"] += 1
                     continue
@@ -189,6 +193,7 @@ def prepare_task(store: TaskStore, input_path: Path, template: Template, params:
     title = options.book_title or doc.title
     chunks = make_chunks(doc, min_chars=0 if options.source == "notes" else options.min_chars)
     saved_options = dataclasses.asdict(options)
+    saved_options["distinguish_caps"] = True  # 旧任务须沿用原去重键，以免续传时恢复已删除的缩写。
     if ocr_engine is not None and ocr_engine.usage.calls:
         saved_options["ocr_usage"] = dataclasses.asdict(ocr_engine.usage)
     task_id = store.create_task(input_path, title, template.id, params, saved_options, len(doc.pages), chunks)
@@ -202,10 +207,19 @@ def _saved_cards(store: TaskStore, task_id: int, template: Template) -> list[Car
     if spec:
         for card in cards:
             proof = card.context.get("dict_check", {})
+            fields = template.render_card_fields(card.data, card.context)
+            if any(fields.get(name) != card.fields.get(name) for name in ("Front", "Meaning")):
+                # 预览和导出必须用同一份词义。读取历史时不回写原记录。
+                card.fields = fields
+                card.selected = False
+                card.context.pop("confirmed_pair", None)
+                card.context["dict_check"] = {"status": UNCHECKED, "note": "内容已修改，请重新核对后勾选"}
+                continue
             if proof.get("status") in HELD and not card.selected:
                 continue
             pair = [card.data.get(spec.word), card.data.get(spec.meaning)]
-            if proof.get("pair") != pair and card.context.get("confirmed_pair") != pair:
+            checked = proof.get("status") in (VERIFIED, CORRECTED) and proof.get("pair") == pair
+            if not all(pair) or (not checked and card.context.get("confirmed_pair") != pair):
                 card.selected = False
                 card.context["dict_check"] = {"status": UNCHECKED, "note": "没有经过词典核对，已取消勾选，请确认"}
     return cards
@@ -238,7 +252,8 @@ def process_task(store: TaskStore, task_id: int, template: Template, llm: ChatMo
     seen = set()
 
     def count_page(rec):
-        page = build_cards(template, task.book_title, [rec], options.max_cards)[0]
+        page = build_cards(template, task.book_title, [rec], options.max_cards,
+                           task.options.get("distinguish_caps", False))[0]
         page_keys[rec.seq] = {card.context["origin_key"] for card in page}
         seen.update(page_keys[rec.seq])
 
@@ -306,7 +321,8 @@ def process_task(store: TaskStore, task_id: int, template: Template, llm: ChatMo
             if rec.seq in remaining:
                 rec.status, rec.chunk.skip_reason = SKIPPED, "已达到最大卡片数"
                 store.save_chunk(task_id, rec)
-    cards, dropped, stopped_early = build_cards(template, task.book_title, records, options.max_cards)
+    cards, dropped, stopped_early = build_cards(template, task.book_title, records, options.max_cards,
+                                                task.options.get("distinguish_caps", False))
     # 续传时重新按书中顺序合并。按生成时的键匹配，手改过单词也能找到原卡。
     saved = _saved_cards(store, task_id, template)
     previous = {c.context.get("origin_key", dedup_key(c.data, template.dedup_key)): c for c in saved}
@@ -338,6 +354,8 @@ def process_task(store: TaskStore, task_id: int, template: Template, llm: ChatMo
         check_meanings(fresh, template, dictionary, llm, language, say, cancel, usage=check_usage)
         settle_examples(fresh, template, dictionary, llm, language, task.params, say, cancel, usage=check_usage)
         store.add_check_usage(task_id, check_usage)
+        if any(c.context.get("awaiting_check") for c in fresh):
+            stop = "cancel"
     elif fresh:
         for card in fresh:
             card.context["awaiting_check"] = True
@@ -385,7 +403,8 @@ def load_result(store: TaskStore, task_id: int) -> tuple[RunResult, Template]:
     template = load_template(task.template_id)
     records = store.load_chunks(task_id)
     options = GenerateOptions.from_dict(task.options)
-    _, dropped, stopped_early = build_cards(template, task.book_title, records, options.max_cards)
+    _, dropped, stopped_early = build_cards(template, task.book_title, records, options.max_cards,
+                                            task.options.get("distinguish_caps", False))
     cards = _saved_cards(store, task_id, template)
     for card in cards:  # 2026-10-07 以前的卡片，例句标签前带 emoji（「🤖 AI 例句」），统一成现在的纯文字
         if card.fields.get("ExampleLabel"):

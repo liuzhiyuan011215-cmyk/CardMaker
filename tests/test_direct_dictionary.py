@@ -26,6 +26,9 @@ def dictionary(tmp_path):
         ("abatement", "abatement", "n. 减少, 减轻, 缓和\\n[化] 废料; 失效"),
         ("abhor", "abhor", "vt. 憎恶, 痛恨"),
         ("bank", "bank", "n. 银行, 堤, 岸"),
+        ("us", "us", "pron. 我们"),
+        ("it", "it", "pron. 它"),
+        ("uk", "UK", "n. 联合王国"),
         ("light", "light", "n. 光, 光亮, 灯, 日光, 发光体, 光源, 杰出人物, 火花, 眼光\\n"
                            "a. 轻的, 少量的, 轻微的, 轻快的, 轻浮的, 明亮的, 淡色的, 容易的\\nvt. 点燃, 照亮"),
         ("adaptive", "adaptive", "a. 适应的, 能适应的")])
@@ -54,6 +57,13 @@ def run(dictionary, language, *pairs):
     check_meanings(cards, template, dictionary, llm, language)
     assert not llm.calls
     return cards
+
+
+def test_dictionary_requires_evidence_for_capitalized_abbreviations(dictionary):
+    # 错字与对照组分开，避免触发整页 OCR 错误保护。
+    bad = run(dictionary, "中文", ("US", "我们"), ("IT", "它"), ("uk", "联合王国"))
+    good = run(dictionary, "中文", ("us", "我们"), ("UK", "联合王国"), ("Bank", "银行"))
+    assert not any(c.selected for c in bad) and all(c.selected for c in good)
 
 
 def test_river_bank_example_cannot_overwrite_a_valid_translation(dictionary):

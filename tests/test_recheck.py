@@ -58,6 +58,17 @@ def run(cards, template, llm, monkeypatch, recs=None, dictionary=None, usage=Non
                          dictionary or FakeDictionary(), "韩语", usage=usage)
 
 
+@pytest.mark.parametrize("reply", [RuntimeError("timeout"), "{}", read("table"), read("")])
+def test_failed_or_unrelated_reread_cannot_release_an_accidental_dictionary_hit(template, monkeypatch, reply):
+    c = typo_card(template, "postpone")
+    c.selected = False
+    c.context["dict_check"] = {"status": "unchecked", "note": "待核对"}
+    c.data["ocr_suspect"] = "postpone→postpane"
+    assert run([c], template, FakeLLM([reply]), monkeypatch, recs=records(METHOD_TEXT)) == 0
+    assert not c.selected and c.data["ocr_suspect"] == "postpone→postpane"
+    assert c.context["dict_check"]["note"] == "待核对"
+
+
 def test_model_changed_word_requires_confirmation_even_if_in_dictionary(template, monkeypatch):
     card = typo_card(template)
     llm = FakeLLM([read("postpone", "The event was postponed.")])

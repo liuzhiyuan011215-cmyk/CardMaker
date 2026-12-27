@@ -381,10 +381,12 @@ class EcdictClient:
         self.requests = 0
     def _lines(self,word:str) -> list[str] :
         word = lookup_key(word)
+        # 句首大写可以回查小写词，不能让 US、IT 借用 us、it 的释义。
+        fallback = word.lower() if word.istitle() and not word.isupper() else word
         with self._lock:
             cur = self._db.execute(
-                "SELECT translation FROM ecdict WHERE key = ? ORDER BY word = ? DESC LIMIT 1",
-                (word.lower(),word),
+                "SELECT translation FROM ecdict WHERE key = ? AND word IN (?, ?) ORDER BY word = ? DESC LIMIT 1",
+                (word.lower(), word, fallback, word),
             )
             row = cur.fetchone()
         if row is None or not row[0]:
@@ -438,7 +440,10 @@ class PanlexClient:
         self.requests = 0
         
     def lookup(self,word: str,meaning_language:str = OWN_LANGUAGE)->list[Entry]:
-        key = lookup_key(word).lower()
+        word = lookup_key(word)
+        if word.isupper():  # PanLex 本地库只有小写索引，无法证明缩写的含义。
+            return []
+        key = word.lower()
         with self._lock:
             cur = self._db.execute(
                 "SELECT kor FROM panlex_pairs WHERE key = ? ORDER BY shared_meanings DESC, kor_meanings DESC, kor",

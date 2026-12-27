@@ -76,6 +76,23 @@ def test_dedup_keeps_first_occurrence(make_pdf, template):
     assert result.dropped["重复"] == 1
 
 
+def test_uppercase_abbreviation_does_not_swallow_pronoun_or_borrow_its_source(make_pdf):
+    from cardmaker.dictionary import Entry, Sense
+    from test_meaning_check import FakeDictionary
+    dictionary = FakeDictionary({
+        "us": [Entry("", "us", 0, "", [Sense(1, "", "我们")])],
+        "US": [Entry("", "US", 0, "", [Sense(1, "", "美国")])],
+    }, everything=True)
+    book = load_template("vocab_book")
+    llm = FakeLLM([reply({"word": "US", "meaning": "美国"}, {"word": "us", "meaning": "我们"})])
+    result = run_generation(make_pdf(["US   美国    us   我们   words"]), book, {}, llm, SHORT_PAGES,
+                            dictionary=dictionary)
+    assert [c.data["word"] for c in result.cards if c.selected] == ["US", "us"]
+    llm = FakeLLM([reply({"word": "us", "meaning": "我们"})])
+    result = run_generation(make_pdf(["US   美国   more words"]), book, {}, llm, SHORT_PAGES, dictionary=dictionary)
+    assert not any(c.selected for c in result.cards)
+
+
 def test_max_cards_stops_early(make_pdf, template):
     pdf = make_pdf([f"一 {S1} {S2}", f"二 {S3}", f"三 {S3}"])
     llm = FakeLLM([reply(item("확산되다", S1), item("방치되다", S2))])

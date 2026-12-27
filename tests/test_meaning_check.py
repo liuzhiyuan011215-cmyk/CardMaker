@@ -75,6 +75,20 @@ def test_matches_glosses():
     assert not matches("梨，船", pear)
 
 
+@pytest.mark.parametrize("given, dictionary", [
+    ("历史记载的", "(与)历史无关的, (无)历史记载的"),
+    ("再", "(不)再"),
+    ("allowed", "(not) allowed"),
+    ("可能", "（不）可能"),
+    ("梨", "（梨）苹果"),
+    ("苹果", "梨（水果，苹果，桃子）"),
+])
+def test_dictionary_parentheses_cannot_turn_a_wrong_gloss_into_a_match(given, dictionary):
+    sense = Sense(1, "", dictionary)
+    assert not matches(given, sense)
+    assert matches(dictionary, sense)
+
+
 def test_single_sense_word_is_verified_without_asking_the_model(template):
     cards = [card(template, "학교", "学校", "학교에 간다.")]
     llm = FakeLLM([])
@@ -135,6 +149,18 @@ def test_optional_ai_sentence_or_translation_stays_for_review(template):
     settle_examples([c], template, FakeDictionary(), llm, params={"ai_example": True})
     assert not c.selected and c in meaning_check.pending_cards([c])
     assert c.context["dict_check"]["source"] and "AI" in c.context["dict_check"]["note"]
+
+
+def test_cancel_between_example_batches_keeps_ai_text_out_of_anki(template):
+    cards = [card(template, "학교", "学校") for _ in range(meaning_check.BATCH + 1)]
+    check_meanings(cards, template, FakeDictionary(), None)
+    cancel = threading.Event()
+    llm = FakeLLM(replies([{"id": 0, "example": "학교는 작다.", "translation": "未核对的译文"}]))
+    settle_examples(cards, template, FakeDictionary(), llm, params={"ai_example": True},
+                    progress=lambda event: cancel.set(), cancel=cancel)
+    assert len(llm.calls) == 1
+    assert cards[0].data["example_translation"] == "未核对的译文"
+    assert not cards[0].selected and cards[0].context["dict_check"]["manual_only"]
 
 
 def test_book_with_no_printed_translation_fills_it_from_the_dictionary(make_pdf):

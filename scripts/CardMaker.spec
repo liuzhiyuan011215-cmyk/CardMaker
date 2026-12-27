@@ -19,5 +19,5 @@ a.binaries = [row for row in a.binaries
 exe = EXE(PYZ(a.pure), a.scripts, [], name="CardMaker", console=False, target_arch="arm64",
           exclude_binaries=True, icon=icon)
 coll = COLLECT(exe, a.binaries, a.datas, name="CardMaker")
-app = BUNDLE(coll, name="CardMaker.app", icon=icon, version="0.3.0",
+app = BUNDLE(coll, name="CardMaker.app", icon=icon, version="0.3.1",
              bundle_identifier="edu.graduation.cardmaker", info_plist={"NSHighResolutionCapable": True})

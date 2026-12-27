@@ -39,11 +39,12 @@ _STRIP = "。.…～~-—「」“”\"'：:"
 
 
 def glosses(text: str) -> list[str]:
-    """释义 → 一个个译词：去掉括号里的补充说明，按逗号、分号、斜杠拆开，统一全角半角和大小写。"""
-    inner = _BRACKETS.sub(" ",text or "")
-    if not inner.strip():
-        inner = re.sub(r"[（(【\[）)】\]]"," ",text or "")
-    text = unicodedata.normalize("NFKC",inner).casefold()
+    """只去掉包住整个译词的一对括号。词典里的「(无)历史记载的」不能丢掉「无」。"""
+    text = unicodedata.normalize("NFKC", text or "").casefold().strip()
+    if re.fullmatch(r"(?:\([^()]*\)|\[[^\[\]]*\]|【[^【】]*】)", text):
+        text = text[1:-1]
+    if any(_SPLIT.search(m.group()) for m in _BRACKETS.finditer(text)):
+        return [text]
     out = []
     for part in _SPLIT.split(text):
         english = _LATIN.search(part) and not _CJK.search(part)
@@ -71,9 +72,6 @@ def pick_senses(entries: list[Entry]) -> list[tuple[Entry, Sense]]:
 def matches(meaning: str, sense: Sense) -> bool:
     """卡片上的释义和词典的这个义项对不对得上：要和译词一致。
     不看译文解释：닫다 的解释里有「打开」二字（把打开的东西关上），会让反义词也算对上。"""
-    # 括号内的补充也可能是错义，不能直接忽略。
-    if _BRACKETS.search(meaning) and not _BRACKETS.fullmatch(meaning.strip()):
-        return meaning.strip() == sense.trans_word.strip()
     given, expected = glosses(meaning), glosses(sense.trans_word)
     return bool(given) and all(any(_same_gloss(a, b) for b in expected) for a in given)
 
@@ -226,6 +224,8 @@ def check_meanings(cards: list[Card], template, dictionary, llm: ChatModel | Non
             note = "这一页很多词典里都没有，可能 OCR 整页认错了，已经取消勾选，请选择大模型重新识别")] += 1
     for card in cards:  # 词典管不到的语言、中途取消：没核对过的卡都不能默认进 Anki
         if "dict_check" not in card.context:
+            if cancel is not None and cancel.is_set():
+                card.context["awaiting_check"] = True
             stats[_hold(card, UNCHECKED, note="没有经过词典核对，已取消勾选，请确认")] += 1
         elif check_status(card) in (VERIFIED, CORRECTED):
             card.context["dict_check"]["pair"] = [card.data[spec.word], card.data[spec.meaning]]
@@ -238,7 +238,8 @@ def _in_source(word: str, sentence: str) -> bool:
         forms = [re.escape(word) + r"(?:s|es|ed|ing)?"]
         if word.endswith("e"):
             forms.extend([re.escape(word) + "d", re.escape(word[:-1]) + "ing"])
-        return bool(re.search(r"(?<![a-z])(?:" + "|".join(forms) + r")(?![a-z])", sentence, re.I))
+        pattern = r"(?<![a-z])(?:" + "|".join(forms) + r")(?![a-z])"
+        return any(m[0].isupper() == word.isupper() for m in re.finditer(pattern, sentence, re.I))
     stem = word[:-1] if len(word) > 1 and word.endswith("다") else word
     return bool(stem) and stem in sentence
 
@@ -316,7 +317,10 @@ def settle_examples(cards: list[Card], template, dictionary, llm: ChatModel, mea
 
     for start in range(0, len(todo), BATCH):
         if cancel is not None and cancel.is_set():
-            return
+            for card in todo[start:]:
+                card.context["awaiting_check"] = True
+                _hold(card, UNCHECKED, note="生成已取消，请继续生成或手动确认")
+            break  # 已写入的 AI 例句仍须经过下方的人工确认保护。
         batch = todo[start:start + BATCH]
         jobs = []
         for k, card in enumerate(batch):

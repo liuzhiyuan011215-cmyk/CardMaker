@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "anki-card-maker"
-version = "0.3.0"
+version = "0.3.1"
 description = "把 PDF 或读书笔记自动转换成 Anki 卡片（本科毕业设计）"
 readme = "README.md"
 requires-python = ">=3.11"

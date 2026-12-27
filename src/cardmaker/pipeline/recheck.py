@@ -76,17 +76,20 @@ def recheck_cards(cards: list[Card], template, records, input_path: Path, llm: C
                   meaning_language: str = "中文", params: dict | None = None, usage: Usage | None = None) -> int:
     """就地修改卡片，返回这次通过词典核对、重新勾选的张数。没开词典时什么都不做：没法确认就不能放行。"""
     spec = template.spec.output.dictionary
-    todo = [c for c in pending_cards(cards) if not c.context["dict_check"].get("manual_only")]
-    if spec is None or dictionary is None or not todo:
+    pending = [c for c in pending_cards(cards) if not c.context["dict_check"].get("manual_only")]
+    if spec is None or dictionary is None or not pending:
         return 0
     pages = {rec.chunk.page_label: rec.chunk for rec in records}
     groups: dict[str, list[Card]] = defaultdict(list)
-    for card in todo:
-        if not (spec.kind and card.data.get(spec.kind) == "phrase") and card.page_label in pages:
+    todo = []
+    for card in pending:
+        if spec.kind and card.data.get(spec.kind) == "phrase":
+            todo.append(card)
+        elif card.page_label in pages:
             groups[card.page_label].append(card)
 
     reader = _Metered(llm, usage) if usage is not None else llm
-    fixes = {id(c): "词形或原文存疑，请核对" for c in todo if check_status(c) == OCR_SUSPECT}
+    fixes = {id(c): "词形或原文存疑，请核对" for c in pending if check_status(c) == OCR_SUSPECT}
     for label, group in groups.items():
         chunk = pages[label]
         image = page_image(input_path, label) if chunk.method == METHOD_OCR else None
@@ -102,7 +105,10 @@ def recheck_cards(cards: list[Card], template, records, input_path: Path, llm: C
             continue
         for k, card in enumerate(group):
             old, new = jobs[k]["word"], results.get(k, {}).get("word", "")
-            if new != old and _close(old, new, MIN_WORD_RATIO):
+            if not _close(old, new, MIN_WORD_RATIO):
+                continue
+            todo.append(card)
+            if new != old:
                 card.data[spec.word] = new
                 if card.data.get("surface") == old:
                     card.data["surface"] = new
